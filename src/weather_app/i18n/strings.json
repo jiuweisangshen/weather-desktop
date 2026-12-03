@@ -298,7 +298,18 @@
     "周五": "週五",
     "周六": "週六",
     "周日": "週日",
-    "HJ 633-2012（PM2.5/PM10 小时值参考）": "HJ 633-2012（PM2.5/PM10 小時值參考）"
+    "HJ 633-2012（PM2.5/PM10 小时值参考）": "HJ 633-2012（PM2.5/PM10 小時值參考）",
+    "通用": "一般",
+    "数据与更新": "資料與更新",
+    "关于": "關於",
+    "玻璃折射强度": "玻璃折射強度",
+    "实时预览": "即時預覽",
+    "0（无折射）– 60（强折射） · 默认 20": "0（無折射）– 60（強折射） · 預設 20",
+    "实时预览：拖动时面板与所有玻璃卡片的边缘折射会立即变化，点击“保存配置”后长期生效。": "即時預覽：拖動時面板與所有玻璃卡片的邊緣折射會立即變化，點擊「儲存設定」後長期生效。",
+    "更改仅在保存后生效": "變更僅在儲存後生效",
+    "液态玻璃界面：整窗共享光源、边缘折射、无级折射强度与实时预览。": "液態玻璃介面：整窗共享光源、邊緣折射、無級折射強度與即時預覽。",
+    "天气 v13 · 数据来自 Open-Meteo / 中国天气网 / 中央气象台": "天氣 v13 · 資料來自 Open-Meteo / 中國天氣網 / 中央氣象台",
+    "预警：蓝黄橙红四级 · 每 30 分钟更新": "預警：藍黃橙紅四級 · 每 30 分鐘更新"
   },
   "en": {
     "天气": "Weather",
@@ -599,6 +610,17 @@
     "周五": "Fri",
     "周六": "Sat",
     "周日": "Sun",
-    "HJ 633-2012（PM2.5/PM10 小时值参考）": "HJ 633-2012 (PM2.5/PM10 hourly reference)"
+    "HJ 633-2012（PM2.5/PM10 小时值参考）": "HJ 633-2012 (PM2.5/PM10 hourly reference)",
+    "通用": "General",
+    "数据与更新": "Data & Updates",
+    "关于": "About",
+    "玻璃折射强度": "Glass refraction",
+    "实时预览": "Live preview",
+    "0（无折射）– 60（强折射） · 默认 20": "0 (none) – 60 (strong) · default 20",
+    "实时预览：拖动时面板与所有玻璃卡片的边缘折射会立即变化，点击“保存配置”后长期生效。": "Live preview: while dragging, edge refraction on the panel and all glass cards updates instantly; tap “Save settings” to keep it.",
+    "更改仅在保存后生效": "Changes take effect after saving",
+    "液态玻璃界面：整窗共享光源、边缘折射、无级折射强度与实时预览。": "Liquid glass UI: window-wide shared light, edge refraction, stepless refraction strength and live preview.",
+    "天气 v13 · 数据来自 Open-Meteo / 中国天气网 / 中央气象台": "Weather v13 · Data from Open-Meteo / China Weather / NMC",
+    "预警：蓝黄橙红四级 · 每 30 分钟更新": "Alerts: blue, yellow, orange, red · refreshed every 30 min"
   }
 }
