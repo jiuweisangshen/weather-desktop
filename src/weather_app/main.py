@@ -268,6 +268,7 @@ def _build_ui(backend, cfg: dict):
     ctx.setContextProperty("initialTempUnit", cfg.get("temp_unit", "C"))
     ctx.setContextProperty("initialAnimLevel", cfg.get("anim_level", "full"))
     ctx.setContextProperty("initialHoverBrightness", cfg.get("hover_brightness", 1.0))
+    ctx.setContextProperty("initialGlassRefraction", cfg.get("glass_refraction", 20.0))
     ctx.setContextProperty("initialGlassFloat", bool(cfg.get("glass_float", True)))
     ctx.setContextProperty("initialMouseFollow", bool(cfg.get("mouse_follow", True)))
     ctx.setContextProperty(

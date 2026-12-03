@@ -307,6 +307,7 @@ class Backend(QObject):
                 "anim_level": s.get("anim_level") if s.get("anim_level") in ("full", "simple", "off") else "full",
                 "backup_source": s.get("backup_source") if s.get("backup_source") in ("auto", "wttr", "chinacom") else "auto",
                 "hover_brightness": round(_float("hover_brightness", 1.0, 0.0, 2.0), 3),
+                "glass_refraction": round(_float("glass_refraction", 20.0, 0.0, 60.0), 1),
                 "glass_float": bool(s.get("glass_float", True)),
                 "mouse_follow": bool(s.get("mouse_follow", True)),
                 "theme": s.get("theme") if s.get("theme") in ("dark", "light") else "dark",
@@ -360,6 +361,7 @@ class Backend(QObject):
                 "anim_level": data.get("anim_level", "full"),
                 "backup_source": data.get("backup_source", "auto"),
                 "hover_brightness": data.get("hover_brightness", 1.0),
+                "glass_refraction": data.get("glass_refraction", 20.0),
                 "glass_float": data.get("glass_float", True),
                 "mouse_follow": data.get("mouse_follow", True),
                 "glass_layout": data.get("glass_layout", {}),
@@ -371,6 +373,7 @@ class Backend(QObject):
                 "refresh_minutes": 10, "alarm_minutes": 30,
                 "timeout_sec": 20, "temp_unit": "C", "anim_level": "full",
                 "backup_source": "auto", "hover_brightness": 1.0,
+                "glass_refraction": 20.0,
                 "glass_float": True, "mouse_follow": True,
                 "glass_layout": {}, "theme": "dark", "language": "zh-CN"
             })

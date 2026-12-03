@@ -33,6 +33,7 @@ CONFIG_TEMPLATE = {
     "anim_level": "full",     # 动画效果：full / simple / off
     "backup_source": "auto",  # 备用数据源：auto / wttr / chinacom
     "hover_brightness": 1.0,  # 鼠标跟随亮度：0.0 ~ 2.0（无极调节）
+    "glass_refraction": 20.0, # 玻璃边缘折射强度：0.0 ~ 60.0（无极调节）
     "glass_float": True,      # 玻璃悬浮缩放开关
     "mouse_follow": True,     # 鼠标跟随高光开关
     "language": "zh-CN",      # 界面语言：zh-CN / zh-TW / en
