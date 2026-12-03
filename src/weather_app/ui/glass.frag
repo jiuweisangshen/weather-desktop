@@ -54,10 +54,12 @@ void main() {
     float band = min(min(cardSize.x, cardSize.y) * 0.30, 28.0);
     float t = clamp(1.0 - edgeDist / band, 0.0, 1.0);
 
-    // 极轻的边缘折射：只做 2~3px 的镜片弯折，厚度感交给边缘切面高光。
-    // 旧版 4% 径向压缩 + 21px 弯折会把月相卡后的楼群拉弯，已移除。
+    // 边缘折射：0~60 无级强度，默认 20 对应约 3px，保持楼群不变形；
+    // 强度提高时只加深最外圈 28px 的镜片弯折，最大约 16px，
+    // 不做整卡径向压缩，避免旧版月相卡后的楼群被拉弯。
     float lens = pow(t, 1.8);
-    float bend = lens * min(refract * 0.22, 3.0);
+    float strength = clamp(refract, 0.0, 60.0) / 60.0;
+    float bend = lens * 16.0 * pow(strength, 1.5);
     vec2 center = cardSize * 0.5;
     vec2 local = p - center;
     vec2 lensLocal = local;

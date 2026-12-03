@@ -207,6 +207,7 @@ Window {
     property string tempUnit: (typeof initialTempUnit !== "undefined" && initialTempUnit) ? initialTempUnit : "C"
     property string animLevel: (typeof initialAnimLevel !== "undefined" && initialAnimLevel) ? initialAnimLevel : "full"
     property real hoverBrightness: (typeof initialHoverBrightness !== "undefined" && initialHoverBrightness !== null) ? initialHoverBrightness : 1.0
+    property real glassRefraction: (typeof initialGlassRefraction !== "undefined" && initialGlassRefraction !== null) ? initialGlassRefraction : 20.0
     property bool glassFloat: (typeof initialGlassFloat !== "undefined") ? !!initialGlassFloat : true
     property bool mouseFollow: (typeof initialMouseFollow !== "undefined") ? !!initialMouseFollow : true
     property var glassLayout: {
@@ -790,7 +791,7 @@ Window {
                 anchors.left: parent.left
                 anchors.leftMargin: 300
                 anchors.right: parent.right
-                // 右侧有 6 个 36px 按钮（266px）+ 28px 边距，这里留出 316px 防重叠
+                // 右侧有 3 个 36px 按钮 + 108px 窗口控制胶囊（246px）+ 28px 边距，留 316px 防重叠
                 anchors.rightMargin: 316
                 anchors.verticalCenter: parent.verticalCenter
                 height: 38
@@ -1035,95 +1036,154 @@ Window {
                         onClicked: root.manualRequest(searchField.text.trim())
                     }
                 }
+                // 窗口控制：Apple 液态玻璃风格的三段式胶囊
+                // 统一玻璃底、内缘高光，最小化/最大化悬停浮起，关闭悬停染红
                 Rectangle {
-                    property bool hov: false
-                    width: 36
-                    height: 36
-                    radius: 18
-                    color: hov ? root.tGlassH : root.tGlass
-                    border.color: root.tGlassB
+                    id: winControls
+                    width: 108
+                    height: 34
+                    radius: 17
+                    color: "transparent"
                     border.width: 1
-                    Text {
-                        anchors.centerIn: parent
-                        text: "—"
-                        font.pixelSize: 13
-                        color: root.tMain
+                    border.color: root.tGlassB
+                    gradient: Gradient {
+                        GradientStop { position: 0; color: root.light ? "#5CFFFFFF" : "#24FFFFFF" }
+                        GradientStop { position: 1; color: root.light ? "#2EFFFFFF" : "#0EFFFFFF" }
                     }
-                    TipBubble { text: tr("最小化"); hovered: parent.hov; theme: root.theme }
-                    MouseArea {
+                    Rectangle {
                         anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        hoverEnabled: true
-                        onEntered: parent.hov = true
-                        onExited: parent.hov = false
-                        onClicked: root.visibility = Window.Minimized
+                        anchors.margins: 1
+                        radius: 16
+                        color: "transparent"
+                        border.width: 1
+                        border.color: root.light ? "#73FFFFFF" : "#26FFFFFF"
                     }
-                }
-                Rectangle {
-                    property bool hov: false
-                    width: 36
-                    height: 36
-                    radius: 18
-                    color: hov ? root.tGlassH : root.tGlass
-                    border.color: root.tGlassB
-                    border.width: 1
-                    Item {
-                        anchors.centerIn: parent
-                        width: 15
-                        height: 15
-                        Rectangle {
-                            x: 0
-                            y: 0
-                            width: 11
-                            height: 11
-                            radius: 2
-                            color: "transparent"
-                            border.color: root.tMain
-                            border.width: 1.3
+                    // 分段细线
+                    Rectangle { x: 36; y: 11; width: 1; height: 12; color: root.tDiv }
+                    Rectangle { x: 72; y: 11; width: 1; height: 12; color: root.tDiv }
+
+                    Row {
+                        anchors.fill: parent
+
+                        // 最小化
+                        Item {
+                            width: 36
+                            height: parent.height
+                            property bool hov: minArea.containsMouse
+                            Rectangle {
+                                anchors.fill: parent
+                                anchors.margins: 2
+                                radius: 15
+                                color: parent.hov ? root.tGlassH : "transparent"
+                                Behavior on color { ColorAnimation { duration: 160 } }
+                            }
+                            Rectangle {
+                                anchors.centerIn: parent
+                                width: 11
+                                height: 1.5
+                                radius: 0.75
+                                color: root.tMain
+                            }
+                            MouseArea {
+                                id: minArea
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                hoverEnabled: true
+                                onClicked: root.visibility = Window.Minimized
+                            }
+                            TipBubble { text: tr("最小化"); hovered: minArea.containsMouse; theme: root.theme }
                         }
-                        Rectangle {
-                            x: 4
-                            y: 4
-                            width: 11
-                            height: 11
-                            radius: 2
-                            color: "transparent"
-                            border.color: root.tMain
-                            border.width: 1.3
-                            visible: root.maximized
+
+                        // 最大化 / 还原
+                        Item {
+                            width: 36
+                            height: parent.height
+                            property bool hov: maxArea.containsMouse
+                            Rectangle {
+                                anchors.fill: parent
+                                anchors.margins: 2
+                                radius: 15
+                                color: parent.hov ? root.tGlassH : "transparent"
+                                Behavior on color { ColorAnimation { duration: 160 } }
+                            }
+                            Item {
+                                anchors.centerIn: parent
+                                width: 12
+                                height: 12
+                                Rectangle {
+                                    x: 2
+                                    y: 0
+                                    width: 8
+                                    height: 8
+                                    radius: 1.5
+                                    color: "transparent"
+                                    border.color: root.tMain
+                                    border.width: 1.2
+                                    visible: root.maximized
+                                }
+                                Rectangle {
+                                    x: 0
+                                    y: 3
+                                    width: 9
+                                    height: 9
+                                    radius: 1.5
+                                    color: "transparent"
+                                    border.color: root.tMain
+                                    border.width: 1.2
+                                }
+                            }
+                            MouseArea {
+                                id: maxArea
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                hoverEnabled: true
+                                onClicked: root.visibility = root.maximized ? Window.Windowed : Window.Maximized
+                            }
+                            TipBubble { text: root.maximized ? tr("还原窗口") : tr("最大化"); hovered: maxArea.containsMouse; theme: root.theme }
                         }
-                    }
-                    TipBubble { text: root.maximized ? tr("还原窗口") : tr("最大化"); hovered: parent.hov; theme: root.theme }
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        hoverEnabled: true
-                        onEntered: parent.hov = true
-                        onExited: parent.hov = false
-                        onClicked: root.visibility = root.maximized ? Window.Windowed : Window.Maximized
-                    }
-                }
-                Rectangle {
-                    property bool hov: false
-                    width: 36
-                    height: 36
-                    radius: 18
-                    color: hov ? "#8CFF5050" : "#1AFFFFFF"
-                    border.color: root.tGlassB
-                    border.width: 1
-                    Image {
-                        anchors.centerIn: parent
-                        source: "file:///" + res.replace(/\\/g, "/") + "/icons/svg/" + root.theme + "/close.svg"
-                        sourceSize: Qt.size(17, 17)
-                    }
-                    TipBubble { text: tr("关闭应用"); hovered: parent.hov; theme: root.theme }
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        hoverEnabled: true
-                        onEntered: parent.hov = true
-                        onExited: parent.hov = false
-                        onClicked: Qt.quit()
+
+                        // 关闭
+                        Item {
+                            width: 36
+                            height: parent.height
+                            property bool hov: closeArea.containsMouse
+                            Rectangle {
+                                anchors.fill: parent
+                                anchors.margins: 2
+                                radius: 15
+                                color: parent.hov ? "#D93B3B" : "transparent"
+                                Behavior on color { ColorAnimation { duration: 140 } }
+                            }
+                            Item {
+                                anchors.centerIn: parent
+                                width: 12
+                                height: 12
+                                Rectangle {
+                                    anchors.centerIn: parent
+                                    width: 12
+                                    height: 1.5
+                                    radius: 0.75
+                                    rotation: 45
+                                    color: parent.parent.hov ? "#FFFFFF" : root.tMain
+                                }
+                                Rectangle {
+                                    anchors.centerIn: parent
+                                    width: 12
+                                    height: 1.5
+                                    radius: 0.75
+                                    rotation: -45
+                                    color: parent.parent.hov ? "#FFFFFF" : root.tMain
+                                }
+                            }
+                            MouseArea {
+                                id: closeArea
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                hoverEnabled: true
+                                onClicked: Qt.quit()
+                            }
+                            TipBubble { text: tr("关闭应用"); hovered: closeArea.containsMouse; theme: root.theme }
+                        }
                     }
                 }
             }
@@ -2393,7 +2453,7 @@ Window {
         })
     }
 
-    // ==================== 设置面板（草稿值 + 保存配置） ====================
+    // ==================== 设置面板（横向布局 + 草稿值 + 保存配置） ====================
     Rectangle {
         id: settingsPanel
         objectName: "settingsPanel"
@@ -2404,11 +2464,13 @@ Window {
         z: 1300
 
         property bool _open: false
-        property bool animPage: false
+        property string page: "general"          // general / data / anim / about
+        readonly property bool animPage: page === "anim"
         property bool dirty: false
         property bool savedFlash: false
 
-        // 草稿值：点击选项只改这里，点“保存配置”才写入磁盘并应用到主界面
+        // 草稿值：点击选项只改这里，点“保存配置”才写入磁盘并应用到主界面。
+        // 折射强度是例外：拖动滑块时实时预览，关闭面板未保存则恢复到上次保存值。
         property int refreshMin: 10
         property int alarmMin: 30
         property int timeoutSec: 20
@@ -2416,14 +2478,28 @@ Window {
         property string animLevel: "full"
         property string backupSource: "auto"
         property real hoverBrightness: 1.0
+        property real glassRefractionDraft: 20.0
+        property real savedRefraction: 20.0
         property string themeDraft: "dark"
         property bool glassFloatDraft: true
         property bool mouseFollowDraft: true
         property string languageDraft: "zh-CN"
 
+        readonly property var navItems: [
+            { key: "general", label: "通用" },
+            { key: "data", label: "数据与更新" },
+            { key: "anim", label: "动画效果" },
+            { key: "about", label: "关于" }
+        ]
+
         function markDirty() {
             dirty = true
             savedFlash = false
+        }
+
+        function goPage(p) {
+            page = p
+            settingsFlick.contentY = 0
         }
 
         function open() {
@@ -2431,7 +2507,7 @@ Window {
             searchField.focus = false
             _open = true
             root.settingsOpen = true
-            animPage = false
+            page = "general"
             dirty = false
             savedFlash = false
             visible = true
@@ -2445,19 +2521,31 @@ Window {
                 animLevel = s.anim_level || "full"
                 backupSource = s.backup_source || "auto"
                 hoverBrightness = (typeof s.hover_brightness === "number") ? s.hover_brightness : 1.0
+                glassRefractionDraft = (typeof s.glass_refraction === "number") ? s.glass_refraction : 20.0
+                savedRefraction = glassRefractionDraft
                 themeDraft = s.theme || "dark"
                 glassFloatDraft = s.glass_float !== false
                 mouseFollowDraft = s.mouse_follow !== false
                 languageDraft = s.language || "zh-CN"
             } catch (e) {
                 themeDraft = root.theme
+                savedRefraction = root.glassRefraction
+                glassRefractionDraft = root.glassRefraction
             }
+            // 打开面板时让实际折射与已保存值一致（上次预览未保存时会被恢复）
+            root.glassRefraction = glassRefractionDraft
+            settingsFlick.contentY = 0
+            // Slider 被拖动后会断开 value 绑定，这里显式同步，避免二次打开显示旧值
+            brightnessSlider.value = hoverBrightness
+            refractionSlider.value = glassRefractionDraft
             fadeIn.start()
         }
 
         function close() {
             _open = false
             root.settingsOpen = false
+            // 折射为实时预览：未保存就关闭时恢复上次保存值
+            root.glassRefraction = savedRefraction
             fadeOut.start()
         }
 
@@ -2470,6 +2558,7 @@ Window {
                 anim_level: animLevel,
                 backup_source: backupSource,
                 hover_brightness: hoverBrightness,
+                glass_refraction: glassRefractionDraft,
                 theme: themeDraft,
                 glass_float: glassFloatDraft,
                 mouse_follow: mouseFollowDraft,
@@ -2485,6 +2574,8 @@ Window {
             root.tempUnit = tempUnit
             root.animLevel = animLevel
             root.hoverBrightness = hoverBrightness
+            root.glassRefraction = glassRefractionDraft
+            savedRefraction = glassRefractionDraft
             root.glassFloat = glassFloatDraft
             root.mouseFollow = mouseFollowDraft
             root.theme = themeDraft
@@ -2511,24 +2602,24 @@ Window {
             }
         }
 
-        // 设置面板本体：直接用液态玻璃卡片，面板本身即为真实玻璃折射
+        // 设置面板本体：横向桌面布局，左导航 + 右内容；面板本身即为真实液态玻璃
         GlassCard {
             id: settingsBox
             objectName: "settingsBox"
             anchors.centerIn: parent
-            width: Math.min(460, root.width - 80)
+            width: Math.min(920, root.width - 100)
             height: Math.min(640, root.height - 80)
-            radius: 20
+            radius: 24
             pad: 0
             theme: root.theme
             hoverable: false
             applyOffsetTransform: false
             // 面板比普通卡片略厚一点：保留折射/高光，同时保证文字可读
-            tintAlpha: root.light ? 0.28 : 0.55
+            tintAlpha: root.light ? 0.26 : 0.52
             transform: Scale {
                 id: panelScale
-                xScale: 0.94
-                yScale: 0.94
+                xScale: 0.96
+                yScale: 0.96
                 origin.x: settingsBox.width / 2
                 origin.y: settingsBox.height / 2
             }
@@ -2540,16 +2631,16 @@ Window {
                 onWheel: function (wheel) { wheel.accepted = true }
             }
 
-            Column {
+            Item {
                 anchors.fill: parent
-                anchors.margins: 22
-                spacing: 12
 
-                // 标题栏
+                // ---------- 标题栏 ----------
                 Item {
                     id: settingsHeader
-                    width: parent.width
-                    height: 32
+                    x: 24
+                    y: 4
+                    width: parent.width - 48
+                    height: 58
 
                     Row {
                         anchors.left: parent.left
@@ -2557,13 +2648,13 @@ Window {
                         spacing: 10
                         Image {
                             anchors.verticalCenter: parent.verticalCenter
-                            source: "file:///" + res.replace(/\\/g, "/") + "/icons/svg/" + root.theme + "/" + (settingsPanel.animPage ? "settings.svg" : "settings.svg")
+                            source: "file:///" + res.replace(/\\/g, "/") + "/icons/svg/" + root.theme + "/settings.svg"
                             sourceSize: Qt.size(20, 20)
                         }
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
-                            text: settingsPanel.animPage ? tr("动画效果") : tr("设置")
-                            font.pixelSize: 20
+                            text: tr("设置")
+                            font.pixelSize: 21
                             font.weight: Font.DemiBold
                             color: root.tMain
                         }
@@ -2575,734 +2666,1067 @@ Window {
                             color: "#F59E0B"
                         }
                     }
+
                     Rectangle {
-                        width: 28; height: 28; radius: 14
-                        color: root.tGlass
+                        width: 30
+                        height: 30
+                        radius: 15
+                        color: closePanelArea.containsMouse ? root.tGlassH : root.tGlass
+                        border.width: 1
+                        border.color: root.tGlassB
                         anchors.right: parent.right
                         anchors.verticalCenter: parent.verticalCenter
+                        Behavior on color { ColorAnimation { duration: 160 } }
                         Image {
                             anchors.centerIn: parent
                             source: "file:///" + res.replace(/\\/g, "/") + "/icons/svg/" + root.theme + "/close.svg"
                             sourceSize: Qt.size(13, 13)
                         }
                         MouseArea {
+                            id: closePanelArea
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
+                            hoverEnabled: true
                             onClicked: settingsPanel.close()
                         }
                     }
                 }
 
-                Rectangle { width: parent.width; height: 1; color: root.tDiv }
+                Rectangle {
+                    x: 16
+                    y: 63
+                    width: parent.width - 32
+                    height: 1
+                    color: root.tDiv
+                }
 
-                // 内容区可滚动：小窗口下也不会溢出面板
-                Flickable {
-                    id: settingsFlick
-                    objectName: "settingsFlick"
-                    width: parent.width
-                    height: Math.max(0, settingsBox.height - 44 - 32 - 1 - 42 - 48)
-                    contentWidth: width
-                    contentHeight: settingsPanel.animPage ? animBody.height : settingsBody.height
-                    clip: true
-                    boundsBehavior: Flickable.StopAtBounds
-                    flickDeceleration: 3600
+                // ---------- 左导航 + 右内容 ----------
+                Row {
+                    x: 16
+                    y: 72
+                    width: parent.width - 32
+                    height: parent.height - 88
 
-                    // ---------- 设置主页面 ----------
-                    Column {
-                        id: settingsBody
-                        visible: !settingsPanel.animPage
-                        width: settingsFlick.width
-                        spacing: 14
+                    // 左侧导航栏（内层玻璃薄片）
+                    Item {
+                        id: settingsSidebar
+                        width: 216
+                        height: parent.height
 
-                        // 界面语言（三选一）：名称按各自语言书写，不参与翻译
-                        Column {
-                            spacing: 8
-                            Text { text: tr("界面语言"); font.pixelSize: 13; color: root.tSub1 }
-                            Row {
-                                spacing: 8
-                                Repeater {
-                                    model: [["zh-CN", "简体中文"], ["zh-TW", "繁體中文"], ["en", "English"]]
-                                    delegate: Rectangle {
-                                        property bool active: settingsPanel.languageDraft === modelData[0]
-                                        property bool hov: false
-                                        width: 96; height: 32; radius: 16
-                                        color: active ? "#6366F1" : (hov ? root.tGlassH : root.tGlass)
-                                        border.width: 1
-                                        border.color: active ? "#6366F1" : root.tChromeBd
-                                        Behavior on color { ColorAnimation { duration: 160 } }
-                                        Text {
-                                            anchors.centerIn: parent
-                                            text: modelData[1]
-                                            font.pixelSize: 12
-                                            color: active ? "#FFFFFF" : root.tMain
-                                        }
-                                        MouseArea {
-                                            anchors.fill: parent
-                                            cursorShape: Qt.PointingHandCursor
-                                            hoverEnabled: true
-                                            onEntered: parent.hov = true
-                                            onExited: parent.hov = false
-                                            onClicked: {
-                                                settingsPanel.languageDraft = modelData[0]
-                                                settingsPanel.markDirty()
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // 刷新频率
-                        Column {
-                            spacing: 8
-                            Text { text: tr("天气数据刷新"); font.pixelSize: 13; color: root.tSub1 }
-                            Row {
-                                spacing: 8
-                                Repeater {
-                                    model: [5, 10, 30, 60]
-                                    delegate: Rectangle {
-                                        property bool active: settingsPanel.refreshMin === modelData
-                                        property bool hov: false
-                                        width: 84; height: 32; radius: 16
-                                        color: active ? "#3B82F6" : (hov ? root.tGlassH : root.tGlass)
-                                        border.width: 1
-                                        border.color: active ? "#3B82F6" : root.tChromeBd
-                                        Behavior on color { ColorAnimation { duration: 160 } }
-                                        Text { anchors.centerIn: parent; text: modelData + tr("分钟"); font.pixelSize: 12; color: active ? "#FFFFFF" : root.tMain }
-                                        MouseArea {
-                                            anchors.fill: parent
-                                            cursorShape: Qt.PointingHandCursor
-                                            hoverEnabled: true
-                                            onEntered: parent.hov = true
-                                            onExited: parent.hov = false
-                                            onClicked: {
-                                                settingsPanel.refreshMin = modelData
-                                                settingsPanel.markDirty()
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // 预警更新频率
-                        Column {
-                            spacing: 8
-                            Text { text: tr("预警信息更新"); font.pixelSize: 13; color: root.tSub1 }
-                            Row {
-                                spacing: 8
-                                Repeater {
-                                    model: [10, 30, 60]
-                                    delegate: Rectangle {
-                                        property bool active: settingsPanel.alarmMin === modelData
-                                        property bool hov: false
-                                        width: 84; height: 32; radius: 16
-                                        color: active ? "#F59E0B" : (hov ? root.tGlassH : root.tGlass)
-                                        border.width: 1
-                                        border.color: active ? "#F59E0B" : root.tChromeBd
-                                        Behavior on color { ColorAnimation { duration: 160 } }
-                                        Text { anchors.centerIn: parent; text: modelData + tr("分钟"); font.pixelSize: 12; color: active ? "#FFFFFF" : root.tMain }
-                                        MouseArea {
-                                            anchors.fill: parent
-                                            cursorShape: Qt.PointingHandCursor
-                                            hoverEnabled: true
-                                            onEntered: parent.hov = true
-                                            onExited: parent.hov = false
-                                            onClicked: {
-                                                settingsPanel.alarmMin = modelData
-                                                settingsPanel.markDirty()
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // 连接超时
-                        Column {
-                            spacing: 8
-                            Text { text: tr("网络连接超时"); font.pixelSize: 13; color: root.tSub1 }
-                            Row {
-                                spacing: 8
-                                Repeater {
-                                    model: [10, 15, 20, 30]
-                                    delegate: Rectangle {
-                                        property bool active: settingsPanel.timeoutSec === modelData
-                                        property bool hov: false
-                                        width: 76; height: 32; radius: 16
-                                        color: active ? "#10B981" : (hov ? root.tGlassH : root.tGlass)
-                                        border.width: 1
-                                        border.color: active ? "#10B981" : root.tChromeBd
-                                        Behavior on color { ColorAnimation { duration: 160 } }
-                                        Text { anchors.centerIn: parent; text: modelData + tr("秒"); font.pixelSize: 12; color: active ? "#FFFFFF" : root.tMain }
-                                        MouseArea {
-                                            anchors.fill: parent
-                                            cursorShape: Qt.PointingHandCursor
-                                            hoverEnabled: true
-                                            onEntered: parent.hov = true
-                                            onExited: parent.hov = false
-                                            onClicked: {
-                                                settingsPanel.timeoutSec = modelData
-                                                settingsPanel.markDirty()
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // 温度单位
-                        Column {
-                            spacing: 8
-                            Text { text: tr("温度单位"); font.pixelSize: 13; color: root.tSub1 }
-                            Row {
-                                spacing: 8
-                                Repeater {
-                                    model: ["C", "F"]
-                                    delegate: Rectangle {
-                                        property bool active: settingsPanel.tempUnit === modelData
-                                        property bool hov: false
-                                        width: 100; height: 32; radius: 16
-                                        color: active ? "#8B5CF6" : (hov ? root.tGlassH : root.tGlass)
-                                        border.width: 1
-                                        border.color: active ? "#8B5CF6" : root.tChromeBd
-                                        Behavior on color { ColorAnimation { duration: 160 } }
-                                        Text { anchors.centerIn: parent; text: modelData === "C" ? tr("摄氏度 °C") : tr("华氏度 °F"); font.pixelSize: 12; color: active ? "#FFFFFF" : root.tMain }
-                                        MouseArea {
-                                            anchors.fill: parent
-                                            cursorShape: Qt.PointingHandCursor
-                                            hoverEnabled: true
-                                            onEntered: parent.hov = true
-                                            onExited: parent.hov = false
-                                            onClicked: {
-                                                settingsPanel.tempUnit = modelData
-                                                settingsPanel.markDirty()
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // 动画效果（二级页面入口）
                         Rectangle {
-                            width: parent.width
-                            height: 44
-                            radius: 14
-                            color: animEntryArea.hov ? root.tGlassH : root.tGlass
+                            anchors.fill: parent
+                            radius: 16
+                            color: root.light ? "#2EFFFFFF" : "#12FFFFFF"
                             border.width: 1
-                            border.color: root.tChromeBd
-                            Behavior on color { ColorAnimation { duration: 160 } }
-                            Row {
-                                anchors.left: parent.left
-                                anchors.leftMargin: 14
-                                anchors.verticalCenter: parent.verticalCenter
-                                spacing: 10
-                                Text { anchors.verticalCenter: parent.verticalCenter; text: tr("动画效果"); font.pixelSize: 13; color: root.tMain }
-                                Text { anchors.verticalCenter: parent.verticalCenter; text: tr("玻璃浮动 · 鼠标跟随 · 亮度"); font.pixelSize: 11; color: root.tSub3 }
-                            }
-                            Text {
-                                anchors.right: parent.right
-                                anchors.rightMargin: 14
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: "›"
-                                font.pixelSize: 20
-                                color: root.tSub2
-                            }
-                            MouseArea {
-                                id: animEntryArea
+                            border.color: root.light ? "#3DFFFFFF" : "#1AFFFFFF"
+                            Rectangle {
                                 anchors.fill: parent
-                                cursorShape: Qt.PointingHandCursor
-                                hoverEnabled: true
-                                onClicked: settingsPanel.animPage = true
+                                anchors.margins: 1
+                                radius: 15
+                                color: "transparent"
+                                border.width: 1
+                                border.color: root.light ? "#59FFFFFF" : "#14FFFFFF"
                             }
                         }
 
-                        // 备用数据源
                         Column {
-                            spacing: 8
-                            Text { text: tr("连接失败备用源"); font.pixelSize: 13; color: root.tSub1 }
-                            Row {
-                                spacing: 8
-                                Repeater {
-                                    model: ["auto", "wttr", "chinacom"]
-                                    delegate: Rectangle {
-                                        property bool active: settingsPanel.backupSource === modelData
-                                        property bool hov: false
-                                        width: 100; height: 32; radius: 16
-                                        color: active ? "#10B981" : (hov ? root.tGlassH : root.tGlass)
-                                        border.width: 1
-                                        border.color: active ? "#10B981" : root.tChromeBd
-                                        Behavior on color { ColorAnimation { duration: 160 } }
-                                        Text {
-                                            anchors.centerIn: parent
-                                            text: modelData === "auto" ? tr("自动") : (modelData === "wttr" ? "wttr.in" : tr("中国天气网"))
-                                            font.pixelSize: 12
-                                            color: active ? "#FFFFFF" : root.tMain
-                                        }
-                                        MouseArea {
-                                            anchors.fill: parent
-                                            cursorShape: Qt.PointingHandCursor
-                                            hoverEnabled: true
-                                            onEntered: parent.hov = true
-                                            onExited: parent.hov = false
-                                            onClicked: {
-                                                settingsPanel.backupSource = modelData
-                                                settingsPanel.markDirty()
-                                            }
-                                        }
+                            x: 10
+                            y: 10
+                            width: parent.width - 20
+                            spacing: 6
+                            Repeater {
+                                model: settingsPanel.navItems
+                                delegate: Rectangle {
+                                    objectName: "settingsNav_" + modelData.key
+                                    width: parent.width
+                                    height: 44
+                                    radius: 12
+                                    property bool active: settingsPanel.page === modelData.key
+                                    property bool hov: navArea.containsMouse
+                                    color: active ? (root.light ? "#D91E6FD9" : "#CC3B82F6")
+                                                  : (hov ? root.tGlassH : "transparent")
+                                    border.width: active ? 1 : 0
+                                    border.color: active ? "#8FD8FF" : "transparent"
+                                    Behavior on color { ColorAnimation { duration: 160 } }
+
+                                    Rectangle {
+                                        width: 3
+                                        height: 18
+                                        radius: 1.5
+                                        anchors.left: parent.left
+                                        anchors.leftMargin: 7
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        color: active ? "#FFFFFF" : "#7DD3FC"
+                                        opacity: active ? 0.9 : 0.0
+                                    }
+                                    Text {
+                                        anchors.left: parent.left
+                                        anchors.leftMargin: 20
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: tr(modelData.label)
+                                        font.pixelSize: 13
+                                        font.weight: active ? Font.DemiBold : Font.Normal
+                                        color: active ? "#FFFFFF" : root.tMain
+                                    }
+                                    MouseArea {
+                                        id: navArea
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: settingsPanel.goPage(modelData.key)
                                     }
                                 }
                             }
                         }
 
-                        // 主题（同样纳入保存流程）
+                        // 左下：状态 + 保存
                         Column {
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
+                            anchors.margins: 10
                             spacing: 8
-                            Text { text: tr("外观主题"); font.pixelSize: 13; color: root.tSub1 }
-                            Row {
-                                spacing: 8
-                                Repeater {
-                                    model: ["dark", "light"]
-                                    delegate: Rectangle {
-                                        property bool active: settingsPanel.themeDraft === modelData
-                                        property bool hov: false
-                                        width: 100; height: 36; radius: 18
-                                        color: active ? "#3B82F6" : (hov ? root.tGlassH : root.tGlass)
-                                        border.width: 1
-                                        border.color: active ? "#3B82F6" : root.tChromeBd
-                                        Behavior on color { ColorAnimation { duration: 160 } }
-                                        Text { anchors.centerIn: parent; text: modelData === "dark" ? tr("深色") : tr("浅色"); font.pixelSize: 12; color: active ? "#FFFFFF" : root.tMain }
-                                        MouseArea {
-                                            anchors.fill: parent
-                                            cursorShape: Qt.PointingHandCursor
-                                            hoverEnabled: true
-                                            onEntered: parent.hov = true
-                                            onExited: parent.hov = false
-                                            onClicked: {
-                                                settingsPanel.themeDraft = modelData
-                                                settingsPanel.markDirty()
-                                            }
-                                        }
-                                    }
+
+                            Text {
+                                width: parent.width
+                                height: 16
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                                text: settingsPanel.savedFlash ? tr("✓ 保存成功")
+                                      : (settingsPanel.dirty ? tr("● 有未保存的更改")
+                                                             : tr("更改仅在保存后生效"))
+                                font.pixelSize: 11
+                                color: settingsPanel.savedFlash ? "#34D399"
+                                       : (settingsPanel.dirty ? "#F59E0B" : root.tSub4)
+                            }
+
+                            Rectangle {
+                                id: saveBtn
+                                objectName: "settingsSaveBtn"
+                                width: parent.width
+                                height: 40
+                                radius: 20
+                                border.width: 1
+                                border.color: "#8FD8FF"
+                                scale: saveArea.hov ? 1.02 : 1.0
+                                gradient: Gradient {
+                                    GradientStop { position: 0; color: saveArea.hov ? "#E660A5FA" : "#CC3B82F6" }
+                                    GradientStop { position: 1; color: saveArea.hov ? "#CC2563EB" : "#992561EB" }
                                 }
+                                Behavior on scale { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                                Rectangle {
+                                    anchors.fill: parent
+                                    anchors.margins: 1
+                                    radius: 19
+                                    color: "transparent"
+                                    border.width: 1
+                                    border.color: "#66FFFFFF"
+                                }
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: tr("保存配置")
+                                    font.pixelSize: 13
+                                    font.weight: Font.DemiBold
+                                    color: "#FFFFFF"
+                                }
+                                MouseArea {
+                                    id: saveArea
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    hoverEnabled: true
+                                    onClicked: settingsPanel.save()
+                                }
+                                TipBubble { text: tr("保存后生效"); hovered: saveArea.containsMouse; theme: root.theme }
                             }
                         }
-
-                        Rectangle { width: parent.width; height: 1; color: root.tDiv }
-
-                        Text {
-                            text: tr("软件介绍")
-                            font.pixelSize: 13
-                            font.weight: Font.DemiBold
-                            color: root.tMain
-                        }
-                        Text {
-                            text: tr("天气是一款桌面端天气应用，以 PySide6 + QML 构建界面，将多个公开气象数据源的结果并行获取后加权融合，输出温度、体感、降水相态、空气质量与 15 日预报，并在界面背景中呈现与当前天气、光照时段一致的实景画面。")
-                            width: parent.width
-                            wrapMode: Text.WordWrap
-                            lineHeight: 1.5
-                            font.pixelSize: 12
-                            color: root.tSub1
-                        }
-                        Rectangle { width: parent.width; height: 1; color: root.tDiv }
-                        Text {
-                            text: tr("天气 v13 · 数据来自 Open-Meteo / 中国天气网 / 中央气象台\n预警：蓝黄橙红四级 · 每 30 分钟更新")
-                            width: parent.width
-                            font.pixelSize: 11
-                            color: root.tSub4
-                            wrapMode: Text.Wrap
-                        }
-                        Item { width: 1; height: 4 }
                     }
 
-                    // ---------- 动画效果二级页面 ----------
-                    Column {
-                        id: animBody
-                        visible: settingsPanel.animPage
-                        width: settingsFlick.width
-                        spacing: 16
+                    Rectangle {
+                        width: 1
+                        height: parent.height - 12
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: root.tDiv
+                    }
 
-                        Rectangle {
-                            width: parent.width
-                            height: 38
-                            radius: 14
-                            border.width: 1
-                            border.color: root.tChromeBdH
-                            scale: backArea.hov ? 1.02 : 1.0
-                            gradient: Gradient {
-                                GradientStop { position: 0; color: backArea.hov ? (root.light ? "#A6FFFFFF" : "#42FFFFFF") : (root.light ? "#7AFFFFFF" : "#2EFFFFFF") }
-                                GradientStop { position: 1; color: root.light ? "#3CFFFFFF" : "#12FFFFFF" }
-                            }
-                            Behavior on scale { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
-                            // 内缘高光：液态玻璃的“厚度切面”
-                            Rectangle {
-                                anchors.fill: parent
-                                anchors.margins: 1
-                                radius: 13
-                                color: "transparent"
-                                border.width: 1
-                                border.color: root.light ? "#80FFFFFF" : "#28FFFFFF"
-                            }
-                            Text {
-                                anchors.left: parent.left
-                                anchors.leftMargin: 12
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: tr("‹ 返回设置")
-                                font.pixelSize: 13
-                                color: root.tMain
-                            }
-                            MouseArea {
-                                id: backArea
-                                anchors.fill: parent
-                                cursorShape: Qt.PointingHandCursor
-                                hoverEnabled: true
-                                onClicked: settingsPanel.animPage = false
-                            }
-                        }
+                    // 右侧内容区
+                    Flickable {
+                        id: settingsFlick
+                        objectName: "settingsFlick"
+                        width: parent.width - settingsSidebar.width - 1
+                        height: parent.height
+                        contentWidth: width
+                        contentHeight: (settingsPanel.page === "general" ? generalBody.height
+                                       : settingsPanel.page === "data" ? dataBody.height
+                                       : settingsPanel.page === "anim" ? animBody.height
+                                       : aboutBody.height) + 36
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+                        flickDeceleration: 3600
 
-                        // 液态玻璃设计说明
-                        Rectangle {
-                            width: parent.width
-                            radius: 14
-                            color: root.light ? "#8CDCEBFF" : "#663B82F6"
-                            border.width: 1
-                            border.color: root.light ? "#6A1E6FD9" : "#7DD3FC"
-                            height: glassInfo.implicitHeight + 24
-                            Rectangle {
-                                anchors.fill: parent
-                                anchors.margins: 1
-                                radius: 13
-                                color: "transparent"
-                                border.width: 1
-                                border.color: root.light ? "#80FFFFFF" : "#3AFFFFFF"
-                            }
-                            Column {
-                                id: glassInfo
-                                anchors.left: parent.left
-                                anchors.right: parent.right
-                                anchors.margins: 12
-                                spacing: 6
-                                Text { text: tr("液态玻璃设计"); font.pixelSize: 13; font.weight: Font.DemiBold; color: root.tMain }
-                                Text {
-                                    text: tr("玻璃卡片采用圆角折射、边缘高光与局部镜面光斑；面板内所有按钮均为液态玻璃质感。动画参数在下方调节，点击“保存配置”后生效。")
-                                    width: parent.width
-                                    wrapMode: Text.WordWrap
-                                    lineHeight: 1.4
-                                    font.pixelSize: 11
-                                    color: root.tSub1
-                                }
-                            }
-                        }
-
-                        // 是否启用玻璃浮动
-                        Rectangle {
-                            width: parent.width
-                            height: 46
-                            radius: 14
-                            border.width: 1
-                            border.color: root.tChromeBdH
-                            gradient: Gradient {
-                                GradientStop { position: 0; color: root.light ? "#6EFFFFFF" : "#2AFFFFFF" }
-                                GradientStop { position: 1; color: root.light ? "#38FFFFFF" : "#10FFFFFF" }
-                            }
-                            Rectangle {
-                                anchors.fill: parent
-                                anchors.margins: 1
-                                radius: 13
-                                color: "transparent"
-                                border.width: 1
-                                border.color: root.light ? "#70FFFFFF" : "#24FFFFFF"
-                            }
-                            Text {
-                                anchors.left: parent.left
-                                anchors.leftMargin: 14
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: tr("是否启用玻璃浮动")
-                                font.pixelSize: 13
-                                color: root.tMain
-                            }
-                            Rectangle {
-                                id: floatSwitch
-                                anchors.right: parent.right
-                                anchors.rightMargin: 14
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: 46
-                                height: 26
-                                radius: 13
-                                color: settingsPanel.glassFloatDraft ? "#CC3B82F6" : (root.light ? "#9AA7B8" : "#9955637E")
-                                border.width: 1
-                                border.color: settingsPanel.glassFloatDraft ? "#B37DD3FC" : root.tChromeBdH
-                                Behavior on color { ColorAnimation { duration: 180 } }
-                                Rectangle {
-                                    anchors.fill: parent
-                                    anchors.margins: 1
-                                    radius: 12
-                                    color: "transparent"
-                                    border.width: 1
-                                    border.color: "#40FFFFFF"
-                                }
-                                Rectangle {
-                                    width: 20; height: 20; radius: 10
-                                    x: settingsPanel.glassFloatDraft ? 23 : 3
-                                    y: 3
-                                    color: "#F5FAFF"
-                                    border.width: 1
-                                    border.color: "#FFFFFF"
-                                    Behavior on x { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
-                                }
-                                MouseArea {
-                                    anchors.fill: parent
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: {
-                                        settingsPanel.glassFloatDraft = !settingsPanel.glassFloatDraft
-                                        settingsPanel.markDirty()
-                                    }
-                                }
-                            }
-                        }
-
-                        // 鼠标跟随
-                        Rectangle {
-                            width: parent.width
-                            height: 46
-                            radius: 14
-                            border.width: 1
-                            border.color: root.tChromeBdH
-                            gradient: Gradient {
-                                GradientStop { position: 0; color: root.light ? "#6EFFFFFF" : "#2AFFFFFF" }
-                                GradientStop { position: 1; color: root.light ? "#38FFFFFF" : "#10FFFFFF" }
-                            }
-                            Rectangle {
-                                anchors.fill: parent
-                                anchors.margins: 1
-                                radius: 13
-                                color: "transparent"
-                                border.width: 1
-                                border.color: root.light ? "#70FFFFFF" : "#24FFFFFF"
-                            }
-                            Text {
-                                anchors.left: parent.left
-                                anchors.leftMargin: 14
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: tr("鼠标跟随")
-                                font.pixelSize: 13
-                                color: root.tMain
-                            }
-                            Rectangle {
-                                id: followSwitch
-                                anchors.right: parent.right
-                                anchors.rightMargin: 14
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: 46
-                                height: 26
-                                radius: 13
-                                color: settingsPanel.mouseFollowDraft ? "#CC3B82F6" : (root.light ? "#9AA7B8" : "#9955637E")
-                                border.width: 1
-                                border.color: settingsPanel.mouseFollowDraft ? "#B37DD3FC" : root.tChromeBdH
-                                Behavior on color { ColorAnimation { duration: 180 } }
-                                Rectangle {
-                                    anchors.fill: parent
-                                    anchors.margins: 1
-                                    radius: 12
-                                    color: "transparent"
-                                    border.width: 1
-                                    border.color: "#40FFFFFF"
-                                }
-                                Rectangle {
-                                    width: 20; height: 20; radius: 10
-                                    x: settingsPanel.mouseFollowDraft ? 23 : 3
-                                    y: 3
-                                    color: "#F5FAFF"
-                                    border.width: 1
-                                    border.color: "#FFFFFF"
-                                    Behavior on x { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
-                                }
-                                MouseArea {
-                                    anchors.fill: parent
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: {
-                                        settingsPanel.mouseFollowDraft = !settingsPanel.mouseFollowDraft
-                                        settingsPanel.markDirty()
-                                    }
-                                }
-                            }
-                        }
-
-                        // 鼠标跟随亮度：无极调节
+                        // ---------- 通用 ----------
                         Column {
-                            width: animBody.width
-                            spacing: 8
-                            opacity: settingsPanel.mouseFollowDraft ? 1.0 : 0.45
+                            id: generalBody
+                            visible: settingsPanel.page === "general"
+                            x: 24
+                            y: 16
+                            width: settingsFlick.width - 48
+                            spacing: 18
+
+                            Text {
+                                text: tr("通用")
+                                font.pixelSize: 22
+                                font.weight: Font.DemiBold
+                                color: root.tMain
+                            }
+
+                            // 外观主题
+                            Column {
+                                spacing: 8
+                                Text { text: tr("外观主题"); font.pixelSize: 12; color: root.tSub1 }
+                                Row {
+                                    spacing: 8
+                                    Repeater {
+                                        model: ["dark", "light"]
+                                        delegate: Rectangle {
+                                            property bool active: settingsPanel.themeDraft === modelData
+                                            property bool hov: themeArea.containsMouse
+                                            width: 112; height: 34; radius: 17
+                                            color: active ? "#3B82F6" : (hov ? root.tGlassH : root.tGlass)
+                                            border.width: 1
+                                            border.color: active ? "#8FD8FF" : root.tChromeBd
+                                            Behavior on color { ColorAnimation { duration: 160 } }
+                                            Rectangle {
+                                                anchors.fill: parent; anchors.margins: 1; radius: 16
+                                                color: "transparent"; border.width: 1
+                                                border.color: active ? "#80FFFFFF" : (root.light ? "#70FFFFFF" : "#24FFFFFF")
+                                            }
+                                            Text {
+                                                anchors.centerIn: parent
+                                                text: modelData === "dark" ? tr("深色") : tr("浅色")
+                                                font.pixelSize: 12
+                                                color: active ? "#FFFFFF" : root.tMain
+                                            }
+                                            MouseArea {
+                                                id: themeArea
+                                                anchors.fill: parent
+                                                cursorShape: Qt.PointingHandCursor
+                                                hoverEnabled: true
+                                                onClicked: {
+                                                    settingsPanel.themeDraft = modelData
+                                                    settingsPanel.markDirty()
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 界面语言（名称按各自语言书写，不参与翻译）
+                            Column {
+                                spacing: 8
+                                Text { text: tr("界面语言"); font.pixelSize: 12; color: root.tSub1 }
+                                Row {
+                                    spacing: 8
+                                    Repeater {
+                                        model: [["zh-CN", "简体中文"], ["zh-TW", "繁體中文"], ["en", "English"]]
+                                        delegate: Rectangle {
+                                            property bool active: settingsPanel.languageDraft === modelData[0]
+                                            property bool hov: languageArea.containsMouse
+                                            width: 108; height: 34; radius: 17
+                                            color: active ? "#6366F1" : (hov ? root.tGlassH : root.tGlass)
+                                            border.width: 1
+                                            border.color: active ? "#A5B4FC" : root.tChromeBd
+                                            Behavior on color { ColorAnimation { duration: 160 } }
+                                            Rectangle {
+                                                anchors.fill: parent; anchors.margins: 1; radius: 16
+                                                color: "transparent"; border.width: 1
+                                                border.color: active ? "#80FFFFFF" : (root.light ? "#70FFFFFF" : "#24FFFFFF")
+                                            }
+                                            Text {
+                                                anchors.centerIn: parent
+                                                text: modelData[1]
+                                                font.pixelSize: 12
+                                                color: active ? "#FFFFFF" : root.tMain
+                                            }
+                                            MouseArea {
+                                                id: languageArea
+                                                anchors.fill: parent
+                                                cursorShape: Qt.PointingHandCursor
+                                                hoverEnabled: true
+                                                onClicked: {
+                                                    settingsPanel.languageDraft = modelData[0]
+                                                    settingsPanel.markDirty()
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 温度单位
+                            Column {
+                                spacing: 8
+                                Text { text: tr("温度单位"); font.pixelSize: 12; color: root.tSub1 }
+                                Row {
+                                    spacing: 8
+                                    Repeater {
+                                        model: ["C", "F"]
+                                        delegate: Rectangle {
+                                            property bool active: settingsPanel.tempUnit === modelData
+                                            property bool hov: unitArea.containsMouse
+                                            width: 126; height: 34; radius: 17
+                                            color: active ? "#8B5CF6" : (hov ? root.tGlassH : root.tGlass)
+                                            border.width: 1
+                                            border.color: active ? "#C4B5FD" : root.tChromeBd
+                                            Behavior on color { ColorAnimation { duration: 160 } }
+                                            Rectangle {
+                                                anchors.fill: parent; anchors.margins: 1; radius: 16
+                                                color: "transparent"; border.width: 1
+                                                border.color: active ? "#80FFFFFF" : (root.light ? "#70FFFFFF" : "#24FFFFFF")
+                                            }
+                                            Text {
+                                                anchors.centerIn: parent
+                                                text: modelData === "C" ? tr("摄氏度 °C") : tr("华氏度 °F")
+                                                font.pixelSize: 12
+                                                color: active ? "#FFFFFF" : root.tMain
+                                            }
+                                            MouseArea {
+                                                id: unitArea
+                                                anchors.fill: parent
+                                                cursorShape: Qt.PointingHandCursor
+                                                hoverEnabled: true
+                                                onClicked: {
+                                                    settingsPanel.tempUnit = modelData
+                                                    settingsPanel.markDirty()
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Item { width: 1; height: 6 }
+                        }
+
+                        // ---------- 数据与更新 ----------
+                        Column {
+                            id: dataBody
+                            visible: settingsPanel.page === "data"
+                            x: 24
+                            y: 16
+                            width: settingsFlick.width - 48
+                            spacing: 20
+
+                            Text {
+                                text: tr("数据与更新")
+                                font.pixelSize: 22
+                                font.weight: Font.DemiBold
+                                color: root.tMain
+                            }
+
+                            Grid {
+                                width: parent.width
+                                columns: 2
+                                columnSpacing: 20
+                                rowSpacing: 20
+
+                                // 刷新频率
+                                Item {
+                                    width: (dataBody.width - 20) / 2
+                                    height: 62
+                                    Column {
+                                        anchors.fill: parent
+                                        spacing: 8
+                                        Text { text: tr("天气数据刷新"); font.pixelSize: 12; color: root.tSub1 }
+                                        Row {
+                                            spacing: 6
+                                            Repeater {
+                                                model: [5, 10, 30, 60]
+                                                delegate: Rectangle {
+                                                    property bool active: settingsPanel.refreshMin === modelData
+                                                    property bool hov: refreshArea.containsMouse
+                                                    width: 72; height: 34; radius: 17
+                                                    color: active ? "#3B82F6" : (hov ? root.tGlassH : root.tGlass)
+                                                    border.width: 1
+                                                    border.color: active ? "#8FD8FF" : root.tChromeBd
+                                                    Behavior on color { ColorAnimation { duration: 160 } }
+                                                    Rectangle {
+                                                        anchors.fill: parent; anchors.margins: 1; radius: 16
+                                                        color: "transparent"; border.width: 1
+                                                        border.color: active ? "#80FFFFFF" : (root.light ? "#70FFFFFF" : "#24FFFFFF")
+                                                    }
+                                                    Text {
+                                                        anchors.centerIn: parent
+                                                        text: modelData + tr("分钟")
+                                                        font.pixelSize: 11
+                                                        color: active ? "#FFFFFF" : root.tMain
+                                                    }
+                                                    MouseArea {
+                                                        id: refreshArea
+                                                        anchors.fill: parent
+                                                        cursorShape: Qt.PointingHandCursor
+                                                        hoverEnabled: true
+                                                        onClicked: {
+                                                            settingsPanel.refreshMin = modelData
+                                                            settingsPanel.markDirty()
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // 预警更新频率
+                                Item {
+                                    width: (dataBody.width - 20) / 2
+                                    height: 62
+                                    Column {
+                                        anchors.fill: parent
+                                        spacing: 8
+                                        Text { text: tr("预警信息更新"); font.pixelSize: 12; color: root.tSub1 }
+                                        Row {
+                                            spacing: 6
+                                            Repeater {
+                                                model: [10, 30, 60]
+                                                delegate: Rectangle {
+                                                    property bool active: settingsPanel.alarmMin === modelData
+                                                    property bool hov: alarmArea.containsMouse
+                                                    width: 86; height: 34; radius: 17
+                                                    color: active ? "#F59E0B" : (hov ? root.tGlassH : root.tGlass)
+                                                    border.width: 1
+                                                    border.color: active ? "#FCD34D" : root.tChromeBd
+                                                    Behavior on color { ColorAnimation { duration: 160 } }
+                                                    Rectangle {
+                                                        anchors.fill: parent; anchors.margins: 1; radius: 16
+                                                        color: "transparent"; border.width: 1
+                                                        border.color: active ? "#80FFFFFF" : (root.light ? "#70FFFFFF" : "#24FFFFFF")
+                                                    }
+                                                    Text {
+                                                        anchors.centerIn: parent
+                                                        text: modelData + tr("分钟")
+                                                        font.pixelSize: 11
+                                                        color: active ? "#FFFFFF" : root.tMain
+                                                    }
+                                                    MouseArea {
+                                                        id: alarmArea
+                                                        anchors.fill: parent
+                                                        cursorShape: Qt.PointingHandCursor
+                                                        hoverEnabled: true
+                                                        onClicked: {
+                                                            settingsPanel.alarmMin = modelData
+                                                            settingsPanel.markDirty()
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // 连接超时
+                                Item {
+                                    width: (dataBody.width - 20) / 2
+                                    height: 62
+                                    Column {
+                                        anchors.fill: parent
+                                        spacing: 8
+                                        Text { text: tr("网络连接超时"); font.pixelSize: 12; color: root.tSub1 }
+                                        Row {
+                                            spacing: 6
+                                            Repeater {
+                                                model: [10, 15, 20, 30]
+                                                delegate: Rectangle {
+                                                    property bool active: settingsPanel.timeoutSec === modelData
+                                                    property bool hov: timeoutArea.containsMouse
+                                                    width: 72; height: 34; radius: 17
+                                                    color: active ? "#10B981" : (hov ? root.tGlassH : root.tGlass)
+                                                    border.width: 1
+                                                    border.color: active ? "#6EE7B7" : root.tChromeBd
+                                                    Behavior on color { ColorAnimation { duration: 160 } }
+                                                    Rectangle {
+                                                        anchors.fill: parent; anchors.margins: 1; radius: 16
+                                                        color: "transparent"; border.width: 1
+                                                        border.color: active ? "#80FFFFFF" : (root.light ? "#70FFFFFF" : "#24FFFFFF")
+                                                    }
+                                                    Text {
+                                                        anchors.centerIn: parent
+                                                        text: modelData + tr("秒")
+                                                        font.pixelSize: 11
+                                                        color: active ? "#FFFFFF" : root.tMain
+                                                    }
+                                                    MouseArea {
+                                                        id: timeoutArea
+                                                        anchors.fill: parent
+                                                        cursorShape: Qt.PointingHandCursor
+                                                        hoverEnabled: true
+                                                        onClicked: {
+                                                            settingsPanel.timeoutSec = modelData
+                                                            settingsPanel.markDirty()
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // 备用数据源
+                                Item {
+                                    width: (dataBody.width - 20) / 2
+                                    height: 62
+                                    Column {
+                                        anchors.fill: parent
+                                        spacing: 8
+                                        Text { text: tr("连接失败备用源"); font.pixelSize: 12; color: root.tSub1 }
+                                        Row {
+                                            spacing: 6
+                                            Repeater {
+                                                model: ["auto", "wttr", "chinacom"]
+                                                delegate: Rectangle {
+                                                    property bool active: settingsPanel.backupSource === modelData
+                                                    property bool hov: backupArea.containsMouse
+                                                    width: 96; height: 34; radius: 17
+                                                    color: active ? "#10B981" : (hov ? root.tGlassH : root.tGlass)
+                                                    border.width: 1
+                                                    border.color: active ? "#6EE7B7" : root.tChromeBd
+                                                    Behavior on color { ColorAnimation { duration: 160 } }
+                                                    Rectangle {
+                                                        anchors.fill: parent; anchors.margins: 1; radius: 16
+                                                        color: "transparent"; border.width: 1
+                                                        border.color: active ? "#80FFFFFF" : (root.light ? "#70FFFFFF" : "#24FFFFFF")
+                                                    }
+                                                    Text {
+                                                        anchors.centerIn: parent
+                                                        text: modelData === "auto" ? tr("自动")
+                                                              : (modelData === "wttr" ? "wttr.in" : tr("中国天气网"))
+                                                        font.pixelSize: 11
+                                                        color: active ? "#FFFFFF" : root.tMain
+                                                    }
+                                                    MouseArea {
+                                                        id: backupArea
+                                                        anchors.fill: parent
+                                                        cursorShape: Qt.PointingHandCursor
+                                                        hoverEnabled: true
+                                                        onClicked: {
+                                                            settingsPanel.backupSource = modelData
+                                                            settingsPanel.markDirty()
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Item { width: 1; height: 6 }
+                        }
+
+                        // ---------- 动画效果（二级页面） ----------
+                        Column {
+                            id: animBody
+                            visible: settingsPanel.page === "anim"
+                            x: 24
+                            y: 16
+                            width: settingsFlick.width - 48
+                            spacing: 16
+
                             Item {
                                 width: parent.width
-                                height: 18
+                                height: 30
                                 Text {
                                     anchors.left: parent.left
                                     anchors.verticalCenter: parent.verticalCenter
-                                    text: tr("鼠标跟随亮度")
-                                    font.pixelSize: 13
-                                    color: root.tSub1
+                                    text: tr("动画效果")
+                                    font.pixelSize: 22
+                                    font.weight: Font.DemiBold
+                                    color: root.tMain
                                 }
                                 Text {
+                                    id: animBack
                                     anchors.right: parent.right
                                     anchors.verticalCenter: parent.verticalCenter
-                                    text: Math.round(settingsPanel.hoverBrightness * 100) + "%"
+                                    text: tr("‹ 返回设置")
                                     font.pixelSize: 12
-                                    color: root.tSub2
-                                }
-                            }
-                            Slider {
-                                id: brightnessSlider
-                                width: parent.width
-                                from: 0.0
-                                to: 2.0
-                                stepSize: 0.01
-                                value: settingsPanel.hoverBrightness
-                                enabled: settingsPanel.mouseFollowDraft
-                                // 液态玻璃滑块：半透明玻璃轨道 + 玻璃握柄
-                                background: Rectangle {
-                                    x: brightnessSlider.leftPadding
-                                    y: brightnessSlider.topPadding + brightnessSlider.availableHeight / 2 - height / 2
-                                    width: brightnessSlider.availableWidth
-                                    height: 6
-                                    radius: 3
-                                    color: root.light ? "#3C1C2B4A" : "#3AFFFFFF"
-                                    border.width: 1
-                                    border.color: root.tChromeBdH
-                                    Rectangle {
-                                        width: brightnessSlider.visualPosition * parent.width
-                                        height: parent.height
-                                        radius: 3
-                                        color: "#C03B82F6"
+                                    color: animBackArea.containsMouse ? root.tMain : root.tSub2
+                                    MouseArea {
+                                        id: animBackArea
+                                        anchors.fill: parent
+                                        anchors.margins: -6
+                                        cursorShape: Qt.PointingHandCursor
+                                        hoverEnabled: true
+                                        onClicked: settingsPanel.goPage("general")
                                     }
                                 }
-                                handle: Rectangle {
-                                    x: brightnessSlider.leftPadding + brightnessSlider.visualPosition * brightnessSlider.availableWidth - width / 2
-                                    y: brightnessSlider.topPadding + brightnessSlider.availableHeight / 2 - height / 2
-                                    width: 20
-                                    height: 20
-                                    radius: 10
-                                    color: "#F5FAFF"
+                            }
+
+                            // 液态玻璃设计说明
+                            Rectangle {
+                                width: parent.width
+                                radius: 16
+                                color: root.light ? "#8CDCEBFF" : "#663B82F6"
+                                border.width: 1
+                                border.color: root.light ? "#6A1E6FD9" : "#7DD3FC"
+                                height: glassInfo.height + 20
+                                Rectangle {
+                                    anchors.fill: parent
+                                    anchors.margins: 1
+                                    radius: 15
+                                    color: "transparent"
                                     border.width: 1
-                                    border.color: "#FFFFFF"
+                                    border.color: root.light ? "#80FFFFFF" : "#3AFFFFFF"
                                 }
-                                onValueChanged: {
-                                    if (value === settingsPanel.hoverBrightness) return
-                                    settingsPanel.hoverBrightness = value
-                                    settingsPanel.markDirty()
+                                Column {
+                                    id: glassInfo
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.margins: 10
+                                    spacing: 5
+                                    Text { text: tr("液态玻璃设计"); font.pixelSize: 13; font.weight: Font.DemiBold; color: root.tMain }
+                                    Text {
+                                        text: tr("玻璃卡片采用圆角折射、边缘高光与局部镜面光斑；面板内所有按钮均为液态玻璃质感。动画参数在下方调节，点击“保存配置”后生效。")
+                                        width: parent.width
+                                        wrapMode: Text.WordWrap
+                                        lineHeight: 1.4
+                                        font.pixelSize: 11
+                                        color: root.tSub1
+                                    }
                                 }
                             }
-                        }
 
-                        // 整体动画强度
-                        Column {
-                            spacing: 8
-                            Text { text: tr("整体动画强度"); font.pixelSize: 13; color: root.tSub1 }
+                            // 玻璃浮动 / 鼠标跟随：横向并排
                             Row {
-                                spacing: 8
-                                Repeater {
-                                    model: ["full", "simple", "off"]
-                                    delegate: Rectangle {
-                                        property bool active: settingsPanel.animLevel === modelData
-                                        property bool hov: false
-                                        width: 100; height: 32; radius: 16
-                                        color: active ? "#CCEC4899" : (hov ? root.tGlassH : root.tGlass)
+                                width: parent.width
+                                spacing: 12
+
+                                Rectangle {
+                                    width: (parent.width - 12) / 2
+                                    height: 52
+                                    radius: 16
+                                    border.width: 1
+                                    border.color: root.tChromeBdH
+                                    gradient: Gradient {
+                                        GradientStop { position: 0; color: root.light ? "#6EFFFFFF" : "#2AFFFFFF" }
+                                        GradientStop { position: 1; color: root.light ? "#38FFFFFF" : "#10FFFFFF" }
+                                    }
+                                    Rectangle {
+                                        anchors.fill: parent; anchors.margins: 1; radius: 15
+                                        color: "transparent"; border.width: 1
+                                        border.color: root.light ? "#70FFFFFF" : "#24FFFFFF"
+                                    }
+                                    Text {
+                                        anchors.left: parent.left
+                                        anchors.leftMargin: 14
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: tr("是否启用玻璃浮动")
+                                        font.pixelSize: 12
+                                        color: root.tMain
+                                    }
+                                    Rectangle {
+                                        id: floatSwitch
+                                        anchors.right: parent.right
+                                        anchors.rightMargin: 12
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 46; height: 26; radius: 13
+                                        color: settingsPanel.glassFloatDraft ? "#CC3B82F6" : (root.light ? "#9AA7B8" : "#9955637E")
                                         border.width: 1
-                                        border.color: active ? "#F9A8D4" : root.tChromeBdH
-                                        scale: hov ? 1.04 : 1.0
-                                        Behavior on color { ColorAnimation { duration: 160 } }
-                                        Behavior on scale { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                                        border.color: settingsPanel.glassFloatDraft ? "#B37DD3FC" : root.tChromeBdH
+                                        Behavior on color { ColorAnimation { duration: 180 } }
                                         Rectangle {
-                                            anchors.fill: parent
-                                            anchors.margins: 1
-                                            radius: 15
-                                            color: "transparent"
-                                            border.width: 1
-                                            border.color: active ? "#80FFFFFF" : (root.light ? "#70FFFFFF" : "#24FFFFFF")
+                                            anchors.fill: parent; anchors.margins: 1; radius: 12
+                                            color: "transparent"; border.width: 1; border.color: "#40FFFFFF"
                                         }
-                                        Text {
-                                            anchors.centerIn: parent
-                                            text: modelData === "full" ? tr("完整") : (modelData === "simple" ? tr("简化") : tr("关闭"))
-                                            font.pixelSize: 12
-                                            color: active ? "#FFFFFF" : root.tMain
+                                        Rectangle {
+                                            width: 20; height: 20; radius: 10
+                                            x: settingsPanel.glassFloatDraft ? 23 : 3
+                                            y: 3
+                                            color: "#F5FAFF"
+                                            border.width: 1
+                                            border.color: "#FFFFFF"
+                                            Behavior on x { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
                                         }
                                         MouseArea {
                                             anchors.fill: parent
                                             cursorShape: Qt.PointingHandCursor
-                                            hoverEnabled: true
-                                            onEntered: parent.hov = true
-                                            onExited: parent.hov = false
                                             onClicked: {
-                                                settingsPanel.animLevel = modelData
+                                                settingsPanel.glassFloatDraft = !settingsPanel.glassFloatDraft
+                                                settingsPanel.markDirty()
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    width: (parent.width - 12) / 2
+                                    height: 52
+                                    radius: 16
+                                    border.width: 1
+                                    border.color: root.tChromeBdH
+                                    gradient: Gradient {
+                                        GradientStop { position: 0; color: root.light ? "#6EFFFFFF" : "#2AFFFFFF" }
+                                        GradientStop { position: 1; color: root.light ? "#38FFFFFF" : "#10FFFFFF" }
+                                    }
+                                    Rectangle {
+                                        anchors.fill: parent; anchors.margins: 1; radius: 15
+                                        color: "transparent"; border.width: 1
+                                        border.color: root.light ? "#70FFFFFF" : "#24FFFFFF"
+                                    }
+                                    Text {
+                                        anchors.left: parent.left
+                                        anchors.leftMargin: 14
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: tr("鼠标跟随")
+                                        font.pixelSize: 12
+                                        color: root.tMain
+                                    }
+                                    Rectangle {
+                                        id: followSwitch
+                                        anchors.right: parent.right
+                                        anchors.rightMargin: 12
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 46; height: 26; radius: 13
+                                        color: settingsPanel.mouseFollowDraft ? "#CC3B82F6" : (root.light ? "#9AA7B8" : "#9955637E")
+                                        border.width: 1
+                                        border.color: settingsPanel.mouseFollowDraft ? "#B37DD3FC" : root.tChromeBdH
+                                        Behavior on color { ColorAnimation { duration: 180 } }
+                                        Rectangle {
+                                            anchors.fill: parent; anchors.margins: 1; radius: 12
+                                            color: "transparent"; border.width: 1; border.color: "#40FFFFFF"
+                                        }
+                                        Rectangle {
+                                            width: 20; height: 20; radius: 10
+                                            x: settingsPanel.mouseFollowDraft ? 23 : 3
+                                            y: 3
+                                            color: "#F5FAFF"
+                                            border.width: 1
+                                            border.color: "#FFFFFF"
+                                            Behavior on x { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                                        }
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: {
+                                                settingsPanel.mouseFollowDraft = !settingsPanel.mouseFollowDraft
                                                 settingsPanel.markDirty()
                                             }
                                         }
                                     }
                                 }
                             }
-                        }
-                        Item { width: 1; height: 4 }
-                    }
-                }
 
-                // 底部保存栏：统一提交草稿值
-                Rectangle {
-                    id: saveFooter
-                    width: parent.width
-                    height: 42
-                    color: "transparent"
-                    Text {
-                        anchors.left: parent.left
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: settingsPanel.savedFlash ? tr("✓ 保存成功") : (settingsPanel.dirty ? tr("● 有未保存的更改") : "")
-                        font.pixelSize: 12
-                        color: settingsPanel.savedFlash ? "#34D399" : "#F59E0B"
-                    }
-                    Rectangle {
-                        id: saveBtn
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: 118
-                        height: 36
-                        radius: 18
-                        border.width: 1
-                        border.color: "#8FD8FF"
-                        scale: saveArea.hov ? 1.03 : 1.0
-                        gradient: Gradient {
-                            GradientStop { position: 0; color: saveArea.hov ? "#E660A5FA" : "#CC3B82F6" }
-                            GradientStop { position: 1; color: saveArea.hov ? "#CC2563EB" : "#992561EB" }
+                            // 鼠标跟随亮度：无极调节
+                            Column {
+                                width: parent.width
+                                spacing: 8
+                                opacity: settingsPanel.mouseFollowDraft ? 1.0 : 0.45
+                                Item {
+                                    width: parent.width
+                                    height: 18
+                                    Text {
+                                        anchors.left: parent.left
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: tr("鼠标跟随亮度")
+                                        font.pixelSize: 12
+                                        color: root.tSub1
+                                    }
+                                    Text {
+                                        anchors.right: parent.right
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: Math.round(settingsPanel.hoverBrightness * 100) + "%"
+                                        font.pixelSize: 12
+                                        color: root.tSub2
+                                    }
+                                }
+                                Slider {
+                                    id: brightnessSlider
+                                    width: parent.width
+                                    height: 40
+                                    implicitHeight: 40
+                                    from: 0.0
+                                    to: 2.0
+                                    stepSize: 0.01
+                                    value: settingsPanel.hoverBrightness
+                                    enabled: settingsPanel.mouseFollowDraft
+                                    background: Rectangle {
+                                        x: brightnessSlider.leftPadding
+                                        y: brightnessSlider.topPadding + brightnessSlider.availableHeight / 2 - height / 2
+                                        width: brightnessSlider.availableWidth
+                                        height: 6
+                                        radius: 3
+                                        color: root.light ? "#3C1C2B4A" : "#3AFFFFFF"
+                                        border.width: 1
+                                        border.color: root.tChromeBdH
+                                        Rectangle {
+                                            width: brightnessSlider.visualPosition * parent.width
+                                            height: parent.height
+                                            radius: 3
+                                            color: "#C03B82F6"
+                                        }
+                                    }
+                                    handle: Rectangle {
+                                        x: brightnessSlider.leftPadding + brightnessSlider.visualPosition * brightnessSlider.availableWidth - width / 2
+                                        y: brightnessSlider.topPadding + brightnessSlider.availableHeight / 2 - height / 2
+                                        width: 20; height: 20; radius: 10
+                                        color: "#F5FAFF"
+                                        border.width: 1
+                                        border.color: "#FFFFFF"
+                                    }
+                                    onValueChanged: {
+                                        if (value === settingsPanel.hoverBrightness) return
+                                        settingsPanel.hoverBrightness = value
+                                        settingsPanel.markDirty()
+                                    }
+                                }
+                            }
+
+                            // 玻璃折射强度：无级调节 + 实时预览
+                            Rectangle {
+                                width: parent.width
+                                height: refractCol.height + 28
+                                radius: 16
+                                color: root.light ? "#52FFFFFF" : "#1CFFFFFF"
+                                border.width: 1
+                                border.color: root.tChromeBdH
+                                Rectangle {
+                                    anchors.fill: parent; anchors.margins: 1; radius: 15
+                                    color: "transparent"; border.width: 1
+                                    border.color: root.light ? "#70FFFFFF" : "#20FFFFFF"
+                                }
+                                Column {
+                                    id: refractCol
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
+                                    anchors.margins: 14
+                                    spacing: 8
+
+                                    Item {
+                                        width: parent.width
+                                        height: 20
+                                        Text {
+                                            anchors.left: parent.left
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: tr("玻璃折射强度")
+                                            font.pixelSize: 13
+                                            font.weight: Font.DemiBold
+                                            color: root.tMain
+                                        }
+                                        Text {
+                                            anchors.right: parent.right
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: Math.round(settingsPanel.glassRefractionDraft) + " / 60"
+                                            font.pixelSize: 12
+                                            color: root.tSub2
+                                        }
+                                    }
+
+                                    Text {
+                                        text: tr("0（无折射）– 60（强折射） · 默认 20")
+                                        font.pixelSize: 11
+                                        color: root.tSub3
+                                    }
+
+                                    Slider {
+                                        id: refractionSlider
+                                        objectName: "refractionSlider"
+                                        width: parent.width
+                                        height: 40
+                                        implicitHeight: 40
+                                        from: 0.0
+                                        to: 60.0
+                                        stepSize: 0.0
+                                        value: settingsPanel.glassRefractionDraft
+                                        background: Rectangle {
+                                            x: refractionSlider.leftPadding
+                                            y: refractionSlider.topPadding + refractionSlider.availableHeight / 2 - height / 2
+                                            width: refractionSlider.availableWidth
+                                            height: 8
+                                            radius: 4
+                                            color: root.light ? "#3C1C2B4A" : "#3AFFFFFF"
+                                            border.width: 1
+                                            border.color: root.tChromeBdH
+                                            Rectangle {
+                                                width: refractionSlider.visualPosition * parent.width
+                                                height: parent.height
+                                                radius: 4
+                                                gradient: Gradient {
+                                                    GradientStop { position: 0; color: "#67E8F9" }
+                                                    GradientStop { position: 1; color: "#3B82F6" }
+                                                }
+                                            }
+                                            // 默认值 20 的刻度
+                                            Rectangle {
+                                                x: (20 / 60) * parent.width - 0.5
+                                                y: -2
+                                                width: 1
+                                                height: parent.height + 4
+                                                color: "#80FFFFFF"
+                                            }
+                                        }
+                                        handle: Rectangle {
+                                            x: refractionSlider.leftPadding + refractionSlider.visualPosition * refractionSlider.availableWidth - width / 2
+                                            y: refractionSlider.topPadding + refractionSlider.availableHeight / 2 - height / 2
+                                            width: 22; height: 22; radius: 11
+                                            color: "#F5FAFF"
+                                            border.width: 1
+                                            border.color: "#B3E0F2FF"
+                                            // 玻璃握柄的内缘高光
+                                            Rectangle {
+                                                anchors.fill: parent; anchors.margins: 2; radius: 9
+                                                color: "transparent"; border.width: 1; border.color: "#66FFFFFF"
+                                            }
+                                        }
+                                        onValueChanged: {
+                                            if (Math.abs(value - settingsPanel.glassRefractionDraft) < 0.01) return
+                                            settingsPanel.glassRefractionDraft = value
+                                            // 实时预览：立即作用于面板与所有玻璃卡片
+                                            root.glassRefraction = value
+                                            settingsPanel.markDirty()
+                                        }
+                                    }
+
+                                    Text {
+                                        text: tr("实时预览：拖动时面板与所有玻璃卡片的边缘折射会立即变化，点击“保存配置”后长期生效。")
+                                        width: parent.width
+                                        wrapMode: Text.WordWrap
+                                        lineHeight: 1.35
+                                        font.pixelSize: 11
+                                        color: root.tSub3
+                                    }
+                                }
+                            }
+
+                            // 整体动画强度
+                            Column {
+                                spacing: 8
+                                Text { text: tr("整体动画强度"); font.pixelSize: 12; color: root.tSub1 }
+                                Row {
+                                    spacing: 8
+                                    Repeater {
+                                        model: ["full", "simple", "off"]
+                                        delegate: Rectangle {
+                                            property bool active: settingsPanel.animLevel === modelData
+                                            property bool hov: motionArea.containsMouse
+                                            width: 100; height: 34; radius: 17
+                                            color: active ? "#CCEC4899" : (hov ? root.tGlassH : root.tGlass)
+                                            border.width: 1
+                                            border.color: active ? "#F9A8D4" : root.tChromeBdH
+                                            scale: hov ? 1.03 : 1.0
+                                            Behavior on color { ColorAnimation { duration: 160 } }
+                                            Behavior on scale { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                                            Rectangle {
+                                                anchors.fill: parent; anchors.margins: 1; radius: 16
+                                                color: "transparent"; border.width: 1
+                                                border.color: active ? "#80FFFFFF" : (root.light ? "#70FFFFFF" : "#24FFFFFF")
+                                            }
+                                            Text {
+                                                anchors.centerIn: parent
+                                                text: modelData === "full" ? tr("完整") : (modelData === "simple" ? tr("简化") : tr("关闭"))
+                                                font.pixelSize: 12
+                                                color: active ? "#FFFFFF" : root.tMain
+                                            }
+                                            MouseArea {
+                                                id: motionArea
+                                                anchors.fill: parent
+                                                cursorShape: Qt.PointingHandCursor
+                                                hoverEnabled: true
+                                                onClicked: {
+                                                    settingsPanel.animLevel = modelData
+                                                    settingsPanel.markDirty()
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Item { width: 1; height: 4 }
                         }
-                        Behavior on scale { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
-                        Rectangle {
-                            anchors.fill: parent
-                            anchors.margins: 1
-                            radius: 17
-                            color: "transparent"
-                            border.width: 1
-                            border.color: "#66FFFFFF"
+
+                        // ---------- 关于 ----------
+                        Column {
+                            id: aboutBody
+                            visible: settingsPanel.page === "about"
+                            x: 24
+                            y: 16
+                            width: settingsFlick.width - 48
+                            spacing: 16
+
+                            Text {
+                                text: tr("关于")
+                                font.pixelSize: 22
+                                font.weight: Font.DemiBold
+                                color: root.tMain
+                            }
+
+                            Rectangle {
+                                width: parent.width
+                                radius: 16
+                                color: root.light ? "#3DFFFFFF" : "#14FFFFFF"
+                                border.width: 1
+                                border.color: root.tChromeBd
+                                height: aboutText.height + 28
+                                Column {
+                                    id: aboutText
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.margins: 14
+                                    spacing: 10
+                                    Text {
+                                        text: tr("软件介绍")
+                                        font.pixelSize: 13
+                                        font.weight: Font.DemiBold
+                                        color: root.tMain
+                                    }
+                                    Text {
+                                        text: tr("天气是一款桌面端天气应用，以 PySide6 + QML 构建界面，将多个公开气象数据源的结果并行获取后加权融合，输出温度、体感、降水相态、空气质量与 15 日预报，并在界面背景中呈现与当前天气、光照时段一致的实景画面。")
+                                        width: parent.width
+                                        wrapMode: Text.WordWrap
+                                        lineHeight: 1.5
+                                        font.pixelSize: 12
+                                        color: root.tSub1
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                width: parent.width
+                                radius: 16
+                                color: root.light ? "#3DFFFFFF" : "#14FFFFFF"
+                                border.width: 1
+                                border.color: root.tChromeBd
+                                height: 78
+                                Column {
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.margins: 14
+                                    spacing: 8
+                                    Text {
+                                        text: tr("天气 v13 · 数据来自 Open-Meteo / 中国天气网 / 中央气象台")
+                                        font.pixelSize: 12
+                                        color: root.tMain
+                                        width: parent.width
+                                        wrapMode: Text.WordWrap
+                                    }
+                                    Text {
+                                        text: tr("预警：蓝黄橙红四级 · 每 30 分钟更新")
+                                        font.pixelSize: 11
+                                        color: root.tSub3
+                                    }
+                                }
+                            }
+
+                            Text {
+                                text: tr("液态玻璃界面：整窗共享光源、边缘折射、无级折射强度与实时预览。")
+                                width: parent.width
+                                wrapMode: Text.WordWrap
+                                font.pixelSize: 11
+                                color: root.tSub4
+                            }
+
+                            Item { width: 1; height: 6 }
                         }
-                        Text {
-                            anchors.centerIn: parent
-                            text: tr("保存配置")
-                            font.pixelSize: 13
-                            font.weight: Font.DemiBold
-                            color: "#FFFFFF"
-                        }
-                        MouseArea {
-                            id: saveArea
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            hoverEnabled: true
-                            onClicked: settingsPanel.save()
-                        }
-                        TipBubble { text: tr("保存后生效"); hovered: saveArea.containsMouse; theme: root.theme }
-                    }
-                    Timer {
-                        id: savedTimer
-                        interval: 2400
-                        repeat: false
-                        onTriggered: settingsPanel.savedFlash = false
                     }
                 }
             }
@@ -3319,6 +3743,12 @@ Window {
             id: fadeOut
             NumberAnimation { target: settingsPanel; property: "opacity"; to: 0; duration: 180; easing.type: Easing.InCubic }
             PropertyAction { target: settingsPanel; property: "visible"; value: false }
+        }
+        Timer {
+            id: savedTimer
+            interval: 2400
+            repeat: false
+            onTriggered: settingsPanel.savedFlash = false
         }
     }
 }

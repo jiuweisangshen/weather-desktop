@@ -121,7 +121,9 @@ Item {
     property real sunLevel: glassWindowItem ? glassWindowItem.sunLevel : 1.0
 
     // ---------- 玻璃光学参数（干净透明优先，背景细节保留） ----------
-    property real refraction: 14.0
+    // 折射强度由设置面板“玻璃折射强度”无级调节（0~60，默认 20）
+    property real refraction: (glassWindowItem && glassWindowItem.glassRefraction !== undefined)
+                              ? glassWindowItem.glassRefraction : 20.0
     property real dispersion: 0.10
     property vector3d tintRGB: lt ? Qt.vector3d(0.97, 0.98, 1.0)
                                   : Qt.vector3d(0.04, 0.07, 0.14)
