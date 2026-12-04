@@ -23,6 +23,12 @@ Window {
     property bool hasData: false       // 是否已有可显示数据（缓存或网络）
     property bool settingsOpen: false  // 设置面板是否打开（第二层）
     property bool previewOpen: false   // 背景预览面板是否打开（第二层）
+    // AI 天气建议：建议文本与状态只保存在界面，API Key 始终留在 Python 端
+    property string aiAdvice: ""
+    property string aiError: ""
+    property bool aiBusy: false
+    property string aiModelName: ""
+    property bool aiReady: false
     property bool bgA: true
     property real dMin: 0
     property real dMax: 40
@@ -91,6 +97,16 @@ Window {
     // 切换语言时 Python 会重建整个界面，无需在此处理重翻译。
     function tr(text) {
         try { return backend.translate(text) } catch (e) { return text }
+    }
+
+    // 读取 AI 是否可用（只返回布尔/模型名，不接触 API Key）
+    function refreshAiStatus() {
+        try { root.aiReady = backend.aiConfigured() } catch (e) { root.aiReady = false }
+        try {
+            var s = JSON.parse(backend.getSettings())
+            root.aiModelName = s.ai_model || ""
+        } catch (e) {
+        }
     }
 
     // holdMs：背景连续变化的时长（默认 1400ms）。首次出玻璃时用短时长，
@@ -673,71 +689,41 @@ Window {
                     }
                 }
 
-                // 天气背景预览入口（标题右侧小太阳）
+                // 天气背景预览入口（标题右侧小太阳）：真实液态玻璃小按钮
                 Item {
-                    width: 26
+                    width: 30
                     height: 30
 
-                    Rectangle {
-                        id: previewEntry
+                    LiquidGlassButton {
+                        objectName: "previewBtn"
                         anchors.centerIn: parent
-                        width: 26
-                        height: 26
-                        radius: 13
-                        color: (previewArea.containsMouse || skyPreview.opened) ? root.tGlassH : root.tGlass
-                        border.width: 1
-                        border.color: root.tGlassB
-                        Behavior on color { ColorAnimation { duration: 160 } }
-
-                        Image {
-                            anchors.centerIn: parent
-                            source: "file:///" + res.replace(/\\/g, "/") + "/icons/svg/" + root.theme + "/clear.svg"
-                            sourceSize: Qt.size(15, 15)
-                            scale: previewArea.containsMouse ? 1.10 : 1.0
-                            Behavior on scale { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
-                        }
-                        MouseArea {
-                            id: previewArea
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: skyPreview.opened = !skyPreview.opened
-                        }
-                        TipBubble { text: tr("天气背景预览"); hovered: previewArea.containsMouse; theme: root.theme }
+                        width: 28
+                        height: 28
+                        iconSize: 15
+                        iconSource: "file:///" + res.replace(/\\/g, "/") + "/icons/svg/" + root.theme + "/clear.svg"
+                        tooltip: tr("天气背景预览")
+                        theme: root.theme
+                        active: skyPreview.opened
+                        onClicked: skyPreview.opened = !skyPreview.opened
                     }
                 }
 
                 // 设置入口（预览图标右侧）
                 Item {
-                    width: 26
+                    width: 30
                     height: 30
 
-                    Rectangle {
-                        id: settingsBtn
+                    LiquidGlassButton {
+                        objectName: "settingsBtn"
                         anchors.centerIn: parent
-                        width: 26
-                        height: 26
-                        radius: 13
-                        color: (settingsArea.containsMouse || settingsPanel._open) ? root.tGlassH : root.tGlass
-                        border.width: 1
-                        border.color: root.tGlassB
-                        Behavior on color { ColorAnimation { duration: 160 } }
-
-                        Image {
-                            anchors.centerIn: parent
-                            source: "file:///" + res.replace(/\\/g, "/") + "/icons/svg/" + root.theme + "/settings.svg"
-                            sourceSize: Qt.size(15, 15)
-                            scale: settingsArea.containsMouse ? 1.10 : 1.0
-                            Behavior on scale { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
-                        }
-                        MouseArea {
-                            id: settingsArea
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: settingsPanel.open()
-                        }
-                        TipBubble { text: tr("设置"); hovered: settingsArea.containsMouse; theme: root.theme }
+                        width: 28
+                        height: 28
+                        iconSize: 15
+                        iconSource: "file:///" + res.replace(/\\/g, "/") + "/icons/svg/" + root.theme + "/settings.svg"
+                        tooltip: tr("设置")
+                        theme: root.theme
+                        active: settingsPanel._open
+                        onClicked: settingsPanel.open()
                     }
                 }
             }
@@ -751,36 +737,17 @@ Window {
                 width: 52
                 height: 34
 
-                Rectangle {
+                LiquidGlassButton {
+                    objectName: "glassEditBtn"
                     anchors.fill: parent
-                    radius: 17
-                    color: root.glassEdit ? (root.light ? "#CC1E6FD9" : "#CC3B82F6") : (glassEditArea.containsMouse ? root.tGlassH : root.tGlass)
-                    border.width: 1
-                    border.color: root.glassEdit ? "#7DD3FC" : root.tGlassB
-                    Behavior on color { ColorAnimation { duration: 160 } }
-                    Text {
-                        anchors.centerIn: parent
-                        text: root.glassEdit ? tr("完成") : tr("编辑")
-                        font.pixelSize: 13
-                        font.weight: Font.DemiBold
-                        color: root.glassEdit ? "#FFFFFF" : root.tMain
-                        scale: glassEditArea.containsMouse ? 1.08 : 1.0
-                        Behavior on scale { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
-                    }
-                    MouseArea {
-                        id: glassEditArea
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            searchField.focus = false
-                            root.glassEdit = !root.glassEdit
-                        }
-                    }
-                    TipBubble {
-                        text: root.glassEdit ? tr("完成") : tr("编辑")
-                        hovered: glassEditArea.containsMouse && !root.glassEdit
-                        theme: root.theme
+                    label: root.glassEdit ? tr("完成") : tr("编辑")
+                    labelSize: 13
+                    tooltip: root.glassEdit ? tr("完成编辑并保存") : tr("拖动任意玻璃卡片调整位置")
+                    theme: root.theme
+                    active: root.glassEdit
+                    onClicked: {
+                        searchField.focus = false
+                        root.glassEdit = !root.glassEdit
                     }
                 }
             }
@@ -915,76 +882,47 @@ Window {
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 10
 
-                Rectangle {
-                    property bool hov: false
+                LiquidGlassButton {
+                    objectName: "themeBtn"
                     width: 36
                     height: 36
-                    radius: 18
-                    color: hov ? root.tGlassH : root.tGlass
-                    border.color: root.tGlassB
-                    border.width: 1
-                    Image {
-                        anchors.centerIn: parent
-                        source: "file:///" + res.replace(/\\/g, "/") + "/icons/svg/" +
+                    iconSize: 20
+                    iconSource: "file:///" + res.replace(/\\/g, "/") + "/icons/svg/" +
                                 (root.light ? "light/night_clear" : "light/clear") + ".svg"
-                        sourceSize: Qt.size(20, 20)
-                    }
-                    TipBubble { text: tr("切换深浅色主题"); hovered: parent.hov; theme: root.theme }
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        hoverEnabled: true
-                        onEntered: parent.hov = true
-                        onExited: parent.hov = false
-                        onClicked: {
-                            searchField.focus = false
-                            root.theme = root.light ? "dark" : "light"
-                            backend.saveTheme(root.theme)
-                            root.refreshSky()
-                        }
+                    tooltip: tr("切换深浅色主题")
+                    theme: root.theme
+                    onClicked: {
+                        searchField.focus = false
+                        root.theme = root.light ? "dark" : "light"
+                        backend.saveTheme(root.theme)
+                        root.refreshSky()
                     }
                 }
-                Rectangle {
-                    property bool hov: false
+                LiquidGlassButton {
+                    objectName: "topBtn"
                     width: 36
                     height: 36
-                    radius: 18
-                    color: hov ? root.tGlassH : root.tGlass
-                    border.color: root.tGlassB
-                    border.width: 1
-                    Image {
-                        anchors.centerIn: parent
-                        source: "file:///" + res.replace(/\\/g, "/") + "/icons/svg/" + root.theme + "/arrow_up.svg"
-                        sourceSize: Qt.size(19, 19)
-                    }
-                    TipBubble { text: tr("回到顶部"); hovered: parent.hov; theme: root.theme }
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        hoverEnabled: true
-                        onEntered: parent.hov = true
-                        onExited: parent.hov = false
-                        onClicked: root.scrollToTop()
-                    }
+                    iconSize: 19
+                    iconSource: "file:///" + res.replace(/\\/g, "/") + "/icons/svg/" + root.theme + "/arrow_up.svg"
+                    tooltip: tr("回到顶部")
+                    theme: root.theme
+                    onClicked: root.scrollToTop()
                 }
-                Rectangle {
+                LiquidGlassButton {
                     id: refreshBtn
-                    property bool hov: false
+                    objectName: "refreshBtn"
                     width: 36
                     height: 36
-                    radius: 18
-                    color: root.loading ? (root.light ? "#5C3B82F6" : "#733B82F6")
-                                        : (hov ? root.tGlassH : root.tGlass)
-                    border.color: root.loading ? "#B37DD3FC" : root.tGlassB
-                    border.width: 1
-                    scale: hov ? 1.06 : 1.0
-                    Behavior on color { ColorAnimation { duration: 180 } }
-                    Behavior on border.color { ColorAnimation { duration: 180 } }
-                    Behavior on scale { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                    iconSize: 19
+                    iconSource: "file:///" + res.replace(/\\/g, "/") + "/icons/svg/" + root.theme + "/refresh.svg"
+                    tooltip: root.loading ? tr("正在刷新天气数据…") : tr("刷新天气数据")
+                    theme: root.theme
+                    active: root.loading
+                    busy: root.loading
+                    onClicked: root.manualRequest(searchField.text.trim())
 
-                    // 加载时的呼吸光圈：改成低频脉冲（每 2.4s 一次 0.9s 渐变）。
-                    // 不用 loops:Infinite 的 60fps 动画——网络慢时 loading 会持续 10~20 秒，
-                    // 满帧重绘会把界面拖到个位数帧率（实测单帧 sync 188ms）。
+                    // 加载时的呼吸光圈：低频脉冲（每 2.4s 一次 0.9s 渐变），
+                    // 避免网络慢时持续满帧重绘。
                     Rectangle {
                         id: breathe
                         anchors.fill: parent
@@ -1012,44 +950,26 @@ Window {
                         triggeredOnStart: true
                         onTriggered: pulseAnim.restart()
                     }
-
-                    Image {
-                        id: refreshIcon
-                        anchors.centerIn: parent
-                        source: "file:///" + res.replace(/\\/g, "/") + "/icons/svg/" + root.theme + "/refresh.svg"
-                        sourceSize: Qt.size(19, 19)
-                        // 20fps 步进旋转：看起来仍在转，但只有 60fps 的 1/3 重绘量
-                        Timer {
-                            interval: 50
-                            repeat: true
-                            running: root.loading
-                            onTriggered: refreshIcon.rotation = (refreshIcon.rotation + 20) % 360
-                        }
-                    }
-                    TipBubble { text: root.loading ? tr("正在刷新天气数据…") : tr("刷新天气数据"); hovered: parent.hov; theme: root.theme }
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        hoverEnabled: true
-                        onEntered: parent.hov = true
-                        onExited: parent.hov = false
-                        onClicked: root.manualRequest(searchField.text.trim())
-                    }
                 }
-                // 窗口控制：Apple 液态玻璃风格的三段式胶囊
-                // 统一玻璃底、内缘高光，最小化/最大化悬停浮起，关闭悬停染红
-                Rectangle {
+                // 窗口控制：Apple 液态玻璃三段式胶囊。
+                // 胶囊本身是真实折射玻璃；每段悬停时再浮出一枚折射玻璃小丸，按下有涟漪。
+                Item {
                     id: winControls
                     width: 108
                     height: 34
-                    radius: 17
-                    color: "transparent"
-                    border.width: 1
-                    border.color: root.tGlassB
-                    gradient: Gradient {
-                        GradientStop { position: 0; color: root.light ? "#5CFFFFFF" : "#24FFFFFF" }
-                        GradientStop { position: 1; color: root.light ? "#2EFFFFFF" : "#0EFFFFFF" }
+
+                    LiquidGlassSurface {
+                        id: winGlass
+                        anchors.fill: parent
+                        radius: 17
+                        theme: root.theme
+                        hovered: minBtn.hovered || maxBtn.hovered || closeBtn.hovered
+                        hoverLevel: (minBtn.hovered || maxBtn.hovered || closeBtn.hovered) ? 0.55 : 0.0
+                        accentAlpha: closeBtn.hovered ? 0.55 : 0.0
+                        accentRGB: Qt.vector3d(0.90, 0.28, 0.30)
                     }
+
+                    // 胶囊内缘高光
                     Rectangle {
                         anchors.fill: parent
                         anchors.margins: 1
@@ -1057,6 +977,7 @@ Window {
                         color: "transparent"
                         border.width: 1
                         border.color: root.light ? "#73FFFFFF" : "#26FFFFFF"
+                        opacity: 0.9
                     }
                     // 分段细线
                     Rectangle { x: 36; y: 11; width: 1; height: 12; color: root.tDiv }
@@ -1065,124 +986,27 @@ Window {
                     Row {
                         anchors.fill: parent
 
-                        // 最小化
-                        Item {
-                            width: 36
-                            height: parent.height
-                            property bool hov: minArea.containsMouse
-                            Rectangle {
-                                anchors.fill: parent
-                                anchors.margins: 2
-                                radius: 15
-                                color: parent.hov ? root.tGlassH : "transparent"
-                                Behavior on color { ColorAnimation { duration: 160 } }
-                            }
-                            Rectangle {
-                                anchors.centerIn: parent
-                                width: 11
-                                height: 1.5
-                                radius: 0.75
-                                color: root.tMain
-                            }
-                            MouseArea {
-                                id: minArea
-                                anchors.fill: parent
-                                cursorShape: Qt.PointingHandCursor
-                                hoverEnabled: true
-                                onClicked: root.visibility = Window.Minimized
-                            }
-                            TipBubble { text: tr("最小化"); hovered: minArea.containsMouse; theme: root.theme }
+                        WindowControlButton {
+                            id: minBtn
+                            objectName: "winMinBtn"
+                            kind: "min"
+                            theme: root.theme
+                            onClicked: root.visibility = Window.Minimized
                         }
-
-                        // 最大化 / 还原
-                        Item {
-                            width: 36
-                            height: parent.height
-                            property bool hov: maxArea.containsMouse
-                            Rectangle {
-                                anchors.fill: parent
-                                anchors.margins: 2
-                                radius: 15
-                                color: parent.hov ? root.tGlassH : "transparent"
-                                Behavior on color { ColorAnimation { duration: 160 } }
-                            }
-                            Item {
-                                anchors.centerIn: parent
-                                width: 12
-                                height: 12
-                                Rectangle {
-                                    x: 2
-                                    y: 0
-                                    width: 8
-                                    height: 8
-                                    radius: 1.5
-                                    color: "transparent"
-                                    border.color: root.tMain
-                                    border.width: 1.2
-                                    visible: root.maximized
-                                }
-                                Rectangle {
-                                    x: 0
-                                    y: 3
-                                    width: 9
-                                    height: 9
-                                    radius: 1.5
-                                    color: "transparent"
-                                    border.color: root.tMain
-                                    border.width: 1.2
-                                }
-                            }
-                            MouseArea {
-                                id: maxArea
-                                anchors.fill: parent
-                                cursorShape: Qt.PointingHandCursor
-                                hoverEnabled: true
-                                onClicked: root.visibility = root.maximized ? Window.Windowed : Window.Maximized
-                            }
-                            TipBubble { text: root.maximized ? tr("还原窗口") : tr("最大化"); hovered: maxArea.containsMouse; theme: root.theme }
+                        WindowControlButton {
+                            id: maxBtn
+                            objectName: "winMaxBtn"
+                            kind: "max"
+                            theme: root.theme
+                            maximized: root.maximized
+                            onClicked: root.visibility = root.maximized ? Window.Windowed : Window.Maximized
                         }
-
-                        // 关闭
-                        Item {
-                            width: 36
-                            height: parent.height
-                            property bool hov: closeArea.containsMouse
-                            Rectangle {
-                                anchors.fill: parent
-                                anchors.margins: 2
-                                radius: 15
-                                color: parent.hov ? "#D93B3B" : "transparent"
-                                Behavior on color { ColorAnimation { duration: 140 } }
-                            }
-                            Item {
-                                anchors.centerIn: parent
-                                width: 12
-                                height: 12
-                                Rectangle {
-                                    anchors.centerIn: parent
-                                    width: 12
-                                    height: 1.5
-                                    radius: 0.75
-                                    rotation: 45
-                                    color: parent.parent.hov ? "#FFFFFF" : root.tMain
-                                }
-                                Rectangle {
-                                    anchors.centerIn: parent
-                                    width: 12
-                                    height: 1.5
-                                    radius: 0.75
-                                    rotation: -45
-                                    color: parent.parent.hov ? "#FFFFFF" : root.tMain
-                                }
-                            }
-                            MouseArea {
-                                id: closeArea
-                                anchors.fill: parent
-                                cursorShape: Qt.PointingHandCursor
-                                hoverEnabled: true
-                                onClicked: Qt.quit()
-                            }
-                            TipBubble { text: tr("关闭应用"); hovered: closeArea.containsMouse; theme: root.theme }
+                        WindowControlButton {
+                            id: closeBtn
+                            objectName: "winCloseBtn"
+                            kind: "close"
+                            theme: root.theme
+                            onClicked: Qt.quit()
                         }
                     }
                 }
@@ -1231,79 +1055,243 @@ Window {
                         hoverable: false  // 大卡不浮动，但仍参与鼠标跟随
                         id: currentCard
                         width: parent.width
-                        height: 260
+                        height: Math.max(260, 44 + heroRow.height + 28 + 1 + 24 + 6)
                         pad: 22
 
                         Column {
                             anchors.fill: parent
                             spacing: 14
 
-                            Row {
+                            Item {
+                                id: heroRow
                                 width: parent.width
-                                spacing: 26
+                                height: Math.max(118, aiInline.implicitHeight)
 
-                                WeatherIcon {
-                                    key: wd.current ? wd.current.icon : "cloudy"
-                                    size: 118
+                                Row {
+                                    id: heroLeft
+                                    anchors.left: parent.left
                                     anchors.verticalCenter: parent.verticalCenter
-                                }
+                                    spacing: 26
 
-                                Column {
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    spacing: 4
-                                    Row {
-                                        spacing: 8
+                                    WeatherIcon {
+                                        key: wd.current ? wd.current.icon : "cloudy"
+                                        size: 118
+                                        anchors.verticalCenter: parent.verticalCenter
+                                    }
+
+                                    Column {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        spacing: 4
+                                        Row {
+                                            spacing: 8
+                                            Text {
+                                                text: wd.location ? wd.location.name : "--"
+                                                font.pixelSize: 22
+                                                font.weight: Font.DemiBold
+                                                color: root.tMain
+                                            }
+                                            Text {
+                                                text: (wd.location && (wd.location.admin || wd.location.country)) ?
+                                                      (wd.location.admin + " · " + wd.location.country) : ""
+                                                font.pixelSize: 13
+                                                color: root.tSub1
+                                                anchors.baseline: parent.baseline
+                                            }
+                                            Text {
+                                                id: locSourceTag
+                                                text: {
+                                                    var s = wd.location ? (wd.location.loc_source || "") : "";
+                                                    if (s === "windows") {
+                                                        var acc = wd.location ? wd.location.accuracy_m : 0;
+                                                        return acc ? tr("系统定位 ±{acc} 米").replace("{acc}", Math.round(acc)) : tr("系统定位");
+                                                    }
+                                                    if (s === "remembered") return tr("上次选择");
+                                                    if (s === "config") return tr("默认城市");
+                                                    if (s === "ip") return tr("IP 定位");
+                                                    if (s === "fallback") return tr("默认城市");
+                                                    return "";
+                                                }
+                                                visible: text !== ""
+                                                font.pixelSize: 11
+                                                color: root.tSub1
+                                                anchors.baseline: parent.baseline
+                                            }
+                                        }
                                         Text {
-                                            text: wd.location ? wd.location.name : "--"
-                                            font.pixelSize: 22
-                                            font.weight: Font.DemiBold
+                                            text: root.tempText(wd.current ? wd.current.temp : null)
+                                            font.pixelSize: 76
+                                            font.weight: Font.Light
                                             color: root.tMain
                                         }
-                                        Text {
-                                            text: (wd.location && (wd.location.admin || wd.location.country)) ?
-                                                  (wd.location.admin + " · " + wd.location.country) : ""
-                                            font.pixelSize: 13
-                                            color: root.tSub1
-                                            anchors.baseline: parent.baseline
-                                        }
-                                        Text {
-                                            id: locSourceTag
-                                            text: {
-                                                var s = wd.location ? (wd.location.loc_source || "") : "";
-                                                if (s === "windows") {
-                                                    var acc = wd.location ? wd.location.accuracy_m : 0;
-                                                    return acc ? tr("系统定位 ±{acc} 米").replace("{acc}", Math.round(acc)) : tr("系统定位");
-                                                }
-                                                if (s === "remembered") return tr("上次选择");
-                                                if (s === "config") return tr("默认城市");
-                                                if (s === "ip") return tr("IP 定位");
-                                                if (s === "fallback") return tr("默认城市");
-                                                return "";
+                                        Row {
+                                            spacing: 12
+                                            Text {
+                                                text: wd.current ? tr("{desc} · 体感 {t}").replace("{desc}", wd.current.desc).replace("{t}", root.tempText(wd.current.feels)) : "--"
+                                                font.pixelSize: 15
+                                                color: root.tSub3
                                             }
-                                            visible: text !== ""
-                                            font.pixelSize: 11
-                                            color: root.tSub1
-                                            anchors.baseline: parent.baseline
+                                            Text {
+                                                text: (wd.today && wd.today.tmax !== null && wd.today.tmin !== null) ?
+                                                      tr("高 {hi}°  低 {lo}°").replace("{hi}", root.fmtT(wd.today.tmax)).replace("{lo}", root.fmtT(wd.today.tmin)) : ""
+                                                font.pixelSize: 14
+                                                color: root.tSub1
+                                            }
                                         }
                                     }
-                                    Text {
-                                        text: root.tempText(wd.current ? wd.current.temp : null)
-                                        font.pixelSize: 76
-                                        font.weight: Font.Light
-                                        color: root.tMain
-                                    }
-                                    Row {
-                                        spacing: 12
+                                }
+
+                                // AI 建议并入当前天气卡：右侧一小块，共用同一块玻璃。
+                                // 只有一条细分隔线，不再单独起卡、不再多一层玻璃。
+                                Rectangle {
+                                    id: aiSep
+                                    width: 1
+                                    height: Math.min(heroRow.height - 16, 104)
+                                    anchors.left: aiInline.left
+                                    anchors.leftMargin: -24
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    color: root.tDiv
+                                    visible: aiInline.visible
+                                }
+
+                                Item {
+                                    id: aiInline
+                                    objectName: "aiInline"
+                                    anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: Math.max(320, Math.min(600, heroRow.width - heroLeft.width - 72))
+                                    implicitHeight: aiCol.implicitHeight
+
+                                    Column {
+                                        id: aiCol
+                                        width: parent.width
+                                        spacing: 5
+
+                                        Item {
+                                            width: parent.width
+                                            height: 26
+
+                                            Row {
+                                                anchors.left: parent.left
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                spacing: 7
+
+                                                Image {
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    source: "file:///" + res.replace(/\\/g, "/") + "/icons/svg/" + root.theme + "/ai.svg"
+                                                    sourceSize: Qt.size(16, 16)
+                                                }
+                                                Text {
+                                                    id: aiTitle
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    text: tr("AI 天气建议")
+                                                    font.pixelSize: 13
+                                                    font.weight: Font.DemiBold
+                                                    color: root.tMain
+                                                }
+                                                Text {
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    width: Math.max(0, aiInline.width - 16 - 7 - aiTitle.implicitWidth - 7 - aiBtnRow.width - 14)
+                                                    visible: width > 44
+                                                    text: root.aiBusy ? tr("生成中…")
+                                                                      : (root.aiReady ? tr("基于本机天气数据 · 不联网搜索") : tr("尚未配置"))
+                                                    font.pixelSize: 9
+                                                    color: root.tSub4
+                                                    elide: Text.ElideRight
+                                                }
+                                            }
+
+                                            Row {
+                                                id: aiBtnRow
+                                                anchors.right: parent.right
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                spacing: 6
+
+                                                LiquidGlassButton {
+                                                    objectName: "aiGenerateBtn"
+                                                    visible: root.aiReady
+                                                    width: Math.max(104, implicitWidth)
+                                                    height: 26
+                                                    iconSize: 12
+                                                    labelSize: 11
+                                                    iconSource: "file:///" + res.replace(/\\/g, "/") + "/icons/svg/" + root.theme + "/ai.svg"
+                                                    label: root.aiBusy ? tr("生成中…") : (root.aiAdvice !== "" ? tr("重新生成") : tr("生成建议"))
+                                                    theme: root.theme
+                                                    busy: root.aiBusy
+                                                    enabled: !root.aiBusy && root.hasData
+                                                    tooltip: tr("用当前天气数据生成 3 条生活建议")
+                                                    onClicked: backend.requestAiAdvice()
+                                                }
+                                                LiquidGlassButton {
+                                                    objectName: "aiSetupBtn"
+                                                    visible: !root.aiReady
+                                                    width: Math.max(92, implicitWidth)
+                                                    height: 26
+                                                    labelSize: 11
+                                                    label: tr("设置 AI")
+                                                    theme: root.theme
+                                                    tooltip: tr("填写接口地址、端口、模型和 API Key")
+                                                    onClicked: {
+                                                        settingsPanel.open()
+                                                        settingsPanel.goPage("ai")
+                                                    }
+                                                }
+                                            }
+                                        }
+
                                         Text {
-                                            text: wd.current ? tr("{desc} · 体感 {t}").replace("{desc}", wd.current.desc).replace("{t}", root.tempText(wd.current.feels)) : "--"
-                                            font.pixelSize: 15
+                                            width: parent.width
+                                            visible: root.aiError !== ""
+                                            text: root.aiError
+                                            wrapMode: Text.WordWrap
+                                            maximumLineCount: 3
+                                            elide: Text.ElideRight
+                                            lineHeight: 1.35
+                                            font.pixelSize: 11
+                                            color: "#F87171"
+                                        }
+
+                                        Text {
+                                            id: aiAdviceText
+                                            width: parent.width
+                                            visible: root.aiAdvice !== "" && root.aiError === ""
+                                            text: root.aiAdvice
+                                            wrapMode: Text.WordWrap
+                                            maximumLineCount: 5
+                                            elide: Text.ElideRight
+                                            lineHeight: 1.4
+                                            font.pixelSize: 12
+                                            color: root.tMain
+                                        }
+
+                                        Text {
+                                            width: parent.width
+                                            visible: root.aiAdvice === "" && root.aiError === "" && !root.aiBusy
+                                            text: root.aiReady
+                                                  ? tr("用当前天气数据生成 3 条生活建议")
+                                                  : tr("填写接口地址、端口、模型和 API Key")
+                                            wrapMode: Text.WordWrap
+                                            maximumLineCount: 3
+                                            elide: Text.ElideRight
+                                            lineHeight: 1.4
+                                            font.pixelSize: 11
                                             color: root.tSub3
                                         }
+
                                         Text {
-                                            text: (wd.today && wd.today.tmax !== null && wd.today.tmin !== null) ?
-                                                  tr("高 {hi}°  低 {lo}°").replace("{hi}", root.fmtT(wd.today.tmax)).replace("{lo}", root.fmtT(wd.today.tmin)) : ""
-                                            font.pixelSize: 14
-                                            color: root.tSub1
+                                            width: parent.width
+                                            visible: root.aiBusy && root.aiAdvice === "" && root.aiError === ""
+                                            text: tr("正在结合当前天气生成…")
+                                            font.pixelSize: 11
+                                            color: root.tSub3
+                                        }
+
+                                        Text {
+                                            width: parent.width
+                                            visible: root.aiAdvice !== "" && root.aiError === ""
+                                            text: tr("由 AI 生成，仅供参考") + (root.aiModelName !== "" ? " · " + root.aiModelName : "")
+                                            font.pixelSize: 9
+                                            color: root.tSub4
+                                            elide: Text.ElideRight
                                         }
                                     }
                                 }
@@ -2360,9 +2348,25 @@ Window {
     Connections {
         target: backend
         function onLoadingChanged(v) { root.loading = v }
+        function onAiBusyChanged(v) { root.aiBusy = v }
+        function onAiAdviceReady(t) {
+            root.aiAdvice = t
+            root.aiError = ""
+            root.showToast(tr("AI 建议已生成"), "#D910B981", 2400)
+        }
+        function onAiAdviceError(m) {
+            root.aiError = m
+            root.showToast(tr("AI 建议生成失败"), "#D9DC3C3C", 3600)
+        }
+        function onAiTestFinished(ok, msg) {
+            settingsPanel.aiTestBusy = false
+            settingsPanel.aiTestOk = ok
+            settingsPanel.aiTestMsg = msg
+        }
         function onDataLoaded(d) {
             root.hasData = true
             root.wd = d
+            root.refreshAiStatus()
             listFillTimer.restart()
             var asked = root.refreshRequested
             var cacheHit = !!(d.meta && d.meta.cache_hit)
@@ -2398,6 +2402,7 @@ Window {
         glassWarmup.start()   // 首帧渲染后再开玻璃（详见 glassReady 注释）
         // 等首帧渲染完再请求；有缓存时 200ms 内即可上屏，后台再拉新数据
         startupTimer.start()
+        root.refreshAiStatus()
     }
 
     // 整窗抓图（含设置/预览等浮层），用于验证第二层界面
@@ -2485,10 +2490,27 @@ Window {
         property bool mouseFollowDraft: true
         property string languageDraft: "zh-CN"
 
+        // AI 草稿：API Key 单独存放，保存后立即清空，绝不回填明文
+        property bool aiEnabledDraft: true
+        property string aiBaseDraft: "https://open.bigmodel.cn/api/paas/v4"
+        property int aiPortDraft: 443
+        property string aiModelDraft: "glm-4.7-flash"
+        property string aiKeyDraft: ""
+        property bool aiHasKey: false
+        property bool aiClearKey: false
+        property bool aiRevealKey: false
+        property int aiTimeoutDraft: 60
+        property real aiTempDraft: 0.4
+        property int aiMaxTokensDraft: 600
+        property bool aiTestBusy: false
+        property bool aiTestOk: false
+        property string aiTestMsg: ""
+
         readonly property var navItems: [
             { key: "general", label: "通用" },
             { key: "data", label: "数据与更新" },
             { key: "anim", label: "动画效果" },
+            { key: "ai", label: "设置 AI" },
             { key: "about", label: "关于" }
         ]
 
@@ -2527,6 +2549,20 @@ Window {
                 glassFloatDraft = s.glass_float !== false
                 mouseFollowDraft = s.mouse_follow !== false
                 languageDraft = s.language || "zh-CN"
+                aiEnabledDraft = s.ai_enabled !== false
+                aiBaseDraft = s.ai_base_url || "https://open.bigmodel.cn/api/paas/v4"
+                aiPortDraft = s.ai_port || 443
+                aiModelDraft = s.ai_model || "glm-4.7-flash"
+                aiTimeoutDraft = s.ai_timeout_sec || 60
+                aiTempDraft = (typeof s.ai_temperature === "number") ? s.ai_temperature : 0.4
+                aiMaxTokensDraft = s.ai_max_tokens || 600
+                aiHasKey = !!s.ai_has_key
+                aiKeyDraft = ""
+                aiClearKey = false
+                aiRevealKey = false
+                aiTestBusy = false
+                aiTestOk = false
+                aiTestMsg = ""
             } catch (e) {
                 themeDraft = root.theme
                 savedRefraction = root.glassRefraction
@@ -2538,6 +2574,14 @@ Window {
             // Slider 被拖动后会断开 value 绑定，这里显式同步，避免二次打开显示旧值
             brightnessSlider.value = hoverBrightness
             refractionSlider.value = glassRefractionDraft
+            // AI 输入框同理：打开时用已保存配置回填（密钥永远留空）
+            aiBaseField.text = aiBaseDraft
+            aiPortField.text = String(aiPortDraft)
+            aiModelField.text = aiModelDraft
+            aiTimeoutField.text = String(aiTimeoutDraft)
+            aiTempField.text = String(aiTempDraft)
+            aiMaxTokensField.text = String(aiMaxTokensDraft)
+            aiKeyField.text = ""
             fadeIn.start()
         }
 
@@ -2546,6 +2590,12 @@ Window {
             root.settingsOpen = false
             // 折射为实时预览：未保存就关闭时恢复上次保存值
             root.glassRefraction = savedRefraction
+            // 不把刚输入的 Key 留在界面内存里
+            aiKeyDraft = ""
+            aiRevealKey = false
+            aiClearKey = false
+            aiTestBusy = false
+            aiTestMsg = ""
             fadeOut.start()
         }
 
@@ -2562,7 +2612,16 @@ Window {
                 theme: themeDraft,
                 glass_float: glassFloatDraft,
                 mouse_follow: mouseFollowDraft,
-                language: languageDraft
+                language: languageDraft,
+                ai_enabled: aiEnabledDraft,
+                ai_base_url: aiBaseDraft,
+                ai_port: aiPortDraft,
+                ai_model: aiModelDraft,
+                ai_api_key: aiKeyDraft,
+                ai_clear_key: aiClearKey,
+                ai_timeout_sec: aiTimeoutDraft,
+                ai_temperature: aiTempDraft,
+                ai_max_tokens: aiMaxTokensDraft
             }
             var ok = false
             try { ok = backend.saveSettings(JSON.stringify(payload)) } catch (e) { ok = false }
@@ -2580,6 +2639,14 @@ Window {
             root.mouseFollow = mouseFollowDraft
             root.theme = themeDraft
             if (themeDraft === "dark") root.refreshSky()
+            // 密钥只在保存瞬间交给后端：成功即清空草稿，界面永远不保留明文
+            if (aiKeyDraft.trim() !== "") aiHasKey = true
+            if (aiClearKey) aiHasKey = false
+            aiKeyDraft = ""
+            aiClearKey = false
+            aiRevealKey = false
+            aiTestMsg = ""
+            root.refreshAiStatus()
             dirty = false
             savedFlash = true
             savedTimer.restart()
@@ -2858,6 +2925,7 @@ Window {
                         contentHeight: (settingsPanel.page === "general" ? generalBody.height
                                        : settingsPanel.page === "data" ? dataBody.height
                                        : settingsPanel.page === "anim" ? animBody.height
+                                       : settingsPanel.page === "ai" ? aiSettingsBody.height
                                        : aboutBody.height) + 36
                         clip: true
                         boundsBehavior: Flickable.StopAtBounds
@@ -3639,6 +3707,397 @@ Window {
                                         }
                                     }
                                 }
+                            }
+
+                            Item { width: 1; height: 4 }
+                        }
+
+                        // ---------- 设置 AI ----------
+                        Column {
+                            id: aiSettingsBody
+                            visible: settingsPanel.page === "ai"
+                            x: 24
+                            y: 16
+                            width: settingsFlick.width - 48
+                            spacing: 14
+
+                            Item {
+                                width: parent.width
+                                height: 30
+                                Text {
+                                    anchors.left: parent.left
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: tr("设置 AI")
+                                    font.pixelSize: 22
+                                    font.weight: Font.DemiBold
+                                    color: root.tMain
+                                }
+                                Text {
+                                    anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: tr("‹ 返回设置")
+                                    font.pixelSize: 12
+                                    color: aiBackArea.containsMouse ? root.tMain : root.tSub2
+                                    MouseArea {
+                                        id: aiBackArea
+                                        anchors.fill: parent
+                                        anchors.margins: -6
+                                        cursorShape: Qt.PointingHandCursor
+                                        hoverEnabled: true
+                                        onClicked: settingsPanel.goPage("general")
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                width: parent.width
+                                height: aiIntro.height + 20
+                                radius: 16
+                                color: root.light ? "#8CDCEBFF" : "#663B82F6"
+                                border.width: 1
+                                border.color: root.light ? "#6A1E6FD9" : "#7DD3FC"
+                                Rectangle {
+                                    anchors.fill: parent; anchors.margins: 1; radius: 15
+                                    color: "transparent"; border.width: 1
+                                    border.color: root.light ? "#80FFFFFF" : "#3AFFFFFF"
+                                }
+                                Column {
+                                    id: aiIntro
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.margins: 10
+                                    spacing: 5
+                                    Text { text: tr("AI 天气建议"); font.pixelSize: 13; font.weight: Font.DemiBold; color: root.tMain }
+                                    Text {
+                                        width: parent.width
+                                        text: tr("AI 只读取应用已经聚合好的本机天气数据，不会让模型联网搜索。接口兼容 OpenAI Chat Completions；API Key 仅保存在本机 config.json，界面、日志和汇报都不会显示明文。")
+                                        wrapMode: Text.WordWrap
+                                        lineHeight: 1.4
+                                        font.pixelSize: 11
+                                        color: root.tSub1
+                                    }
+                                }
+                            }
+
+                            // 启用开关
+                            Rectangle {
+                                width: parent.width
+                                height: 52
+                                radius: 16
+                                border.width: 1
+                                border.color: root.tChromeBdH
+                                gradient: Gradient {
+                                    GradientStop { position: 0; color: root.light ? "#6EFFFFFF" : "#2AFFFFFF" }
+                                    GradientStop { position: 1; color: root.light ? "#38FFFFFF" : "#10FFFFFF" }
+                                }
+                                Rectangle {
+                                    anchors.fill: parent; anchors.margins: 1; radius: 15
+                                    color: "transparent"; border.width: 1
+                                    border.color: root.light ? "#70FFFFFF" : "#24FFFFFF"
+                                }
+                                Text {
+                                    anchors.left: parent.left
+                                    anchors.leftMargin: 14
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: tr("启用 AI 天气建议")
+                                    font.pixelSize: 12
+                                    color: root.tMain
+                                }
+                                Rectangle {
+                                    anchors.right: parent.right
+                                    anchors.rightMargin: 12
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 46; height: 26; radius: 13
+                                    color: settingsPanel.aiEnabledDraft ? "#CC3B82F6" : (root.light ? "#9AA7B8" : "#9955637E")
+                                    border.width: 1
+                                    border.color: settingsPanel.aiEnabledDraft ? "#B37DD3FC" : root.tChromeBdH
+                                    Behavior on color { ColorAnimation { duration: 180 } }
+                                    Rectangle {
+                                        anchors.fill: parent; anchors.margins: 1; radius: 12
+                                        color: "transparent"; border.width: 1; border.color: "#40FFFFFF"
+                                    }
+                                    Rectangle {
+                                        width: 20; height: 20; radius: 10
+                                        x: settingsPanel.aiEnabledDraft ? 23 : 3
+                                        y: 3
+                                        color: "#F5FAFF"
+                                        border.width: 1
+                                        border.color: "#FFFFFF"
+                                        Behavior on x { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            settingsPanel.aiEnabledDraft = !settingsPanel.aiEnabledDraft
+                                            settingsPanel.markDirty()
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 接口地址 + 端口
+                            Row {
+                                width: parent.width
+                                spacing: 12
+                                Column {
+                                    width: parent.width - 124
+                                    spacing: 6
+                                    Text { text: tr("接口地址（Base URL）"); font.pixelSize: 11; color: root.tSub1 }
+                                    GlassTextField {
+                                        id: aiBaseField
+                                        width: parent.width
+                                        theme: root.theme
+                                        placeholder: "https://open.bigmodel.cn/api/paas/v4"
+                                        text: settingsPanel.aiBaseDraft
+                                        onEdited: {
+                                            settingsPanel.aiBaseDraft = text.trim()
+                                            settingsPanel.markDirty()
+                                        }
+                                    }
+                                }
+                                Column {
+                                    width: 112
+                                    spacing: 6
+                                    Text { text: tr("端口"); font.pixelSize: 11; color: root.tSub1 }
+                                    GlassTextField {
+                                        id: aiPortField
+                                        width: parent.width
+                                        theme: root.theme
+                                        placeholder: "443"
+                                        validator: IntValidator { bottom: 1; top: 65535 }
+                                        text: String(settingsPanel.aiPortDraft)
+                                        onEdited: {
+                                            var v = parseInt(text)
+                                            if (!isNaN(v)) {
+                                                settingsPanel.aiPortDraft = Math.max(1, Math.min(65535, v))
+                                                settingsPanel.markDirty()
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 模型 + 超时
+                            Row {
+                                width: parent.width
+                                spacing: 12
+                                Column {
+                                    width: parent.width - 154
+                                    spacing: 6
+                                    Text { text: tr("模型名称"); font.pixelSize: 11; color: root.tSub1 }
+                                    GlassTextField {
+                                        id: aiModelField
+                                        width: parent.width
+                                        theme: root.theme
+                                        placeholder: "glm-4.7-flash"
+                                        text: settingsPanel.aiModelDraft
+                                        onEdited: {
+                                            settingsPanel.aiModelDraft = text.trim()
+                                            settingsPanel.markDirty()
+                                        }
+                                    }
+                                }
+                                Column {
+                                    width: 142
+                                    spacing: 6
+                                    Text { text: tr("超时（秒）"); font.pixelSize: 11; color: root.tSub1 }
+                                    GlassTextField {
+                                        id: aiTimeoutField
+                                        width: parent.width
+                                        theme: root.theme
+                                        placeholder: "60"
+                                        validator: IntValidator { bottom: 5; top: 300 }
+                                        text: String(settingsPanel.aiTimeoutDraft)
+                                        onEdited: {
+                                            var v = parseInt(text)
+                                            if (!isNaN(v)) {
+                                                settingsPanel.aiTimeoutDraft = Math.max(5, Math.min(300, v))
+                                                settingsPanel.markDirty()
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // API Key
+                            Column {
+                                width: parent.width
+                                spacing: 6
+                                Row {
+                                    width: parent.width
+                                    spacing: 8
+                                    Text { text: tr("API Key"); font.pixelSize: 11; color: root.tSub1 }
+                                    Text {
+                                        text: settingsPanel.aiClearKey ? tr("保存后将清除已保存的密钥")
+                                              : (settingsPanel.aiHasKey ? tr("已保存密钥 · 留空保持不变")
+                                                                        : tr("未保存密钥（本地服务可留空）"))
+                                        font.pixelSize: 10
+                                        color: settingsPanel.aiClearKey ? "#F59E0B"
+                                               : (settingsPanel.aiHasKey ? "#34D399" : root.tSub4)
+                                    }
+                                    Text {
+                                        visible: settingsPanel.aiClearKey
+                                        text: tr("撤销")
+                                        font.pixelSize: 10
+                                        color: undoArea.containsMouse ? root.tMain : "#7DD3FC"
+                                        MouseArea {
+                                            id: undoArea
+                                            anchors.fill: parent
+                                            anchors.margins: -4
+                                            cursorShape: Qt.PointingHandCursor
+                                            hoverEnabled: true
+                                            onClicked: {
+                                                settingsPanel.aiClearKey = false
+                                                settingsPanel.markDirty()
+                                            }
+                                        }
+                                    }
+                                }
+                                Row {
+                                    width: parent.width
+                                    spacing: 8
+                                    GlassTextField {
+                                        id: aiKeyField
+                                        width: parent.width - 132
+                                        theme: root.theme
+                                        password: true
+                                        reveal: settingsPanel.aiRevealKey
+                                        placeholder: settingsPanel.aiHasKey
+                                                     ? tr("已保存，留空保持不变")
+                                                     : tr("请输入 API Key")
+                                        onEdited: {
+                                            settingsPanel.aiKeyDraft = text.trim()
+                                            if (text.trim() !== "") settingsPanel.aiClearKey = false
+                                            settingsPanel.markDirty()
+                                        }
+                                    }
+                                    LiquidGlassButton {
+                                        width: 58
+                                        height: 38
+                                        labelSize: 11
+                                        label: settingsPanel.aiRevealKey ? tr("隐藏") : tr("显示")
+                                        theme: root.theme
+                                        onClicked: settingsPanel.aiRevealKey = !settingsPanel.aiRevealKey
+                                    }
+                                    LiquidGlassButton {
+                                        width: 58
+                                        height: 38
+                                        labelSize: 11
+                                        label: tr("清除")
+                                        theme: root.theme
+                                        danger: true
+                                        enabled: settingsPanel.aiHasKey && !settingsPanel.aiClearKey
+                                        onClicked: {
+                                            settingsPanel.aiKeyDraft = ""
+                                            aiKeyField.text = ""
+                                            settingsPanel.aiClearKey = true
+                                            settingsPanel.aiRevealKey = false
+                                            settingsPanel.markDirty()
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 高级参数
+                            Row {
+                                width: parent.width
+                                spacing: 12
+                                Column {
+                                    width: (parent.width - 12) / 2
+                                    spacing: 6
+                                    Text { text: tr("温度（0–2，越低越稳定）"); font.pixelSize: 11; color: root.tSub1 }
+                                    GlassTextField {
+                                        id: aiTempField
+                                        width: parent.width
+                                        theme: root.theme
+                                        placeholder: "0.4"
+                                        validator: DoubleValidator { bottom: 0; top: 2; decimals: 2 }
+                                        text: String(settingsPanel.aiTempDraft)
+                                        onEdited: {
+                                            var v = parseFloat(text)
+                                            if (!isNaN(v)) {
+                                                settingsPanel.aiTempDraft = Math.max(0, Math.min(2, v))
+                                                settingsPanel.markDirty()
+                                            }
+                                        }
+                                    }
+                                }
+                                Column {
+                                    width: (parent.width - 12) / 2
+                                    spacing: 6
+                                    Text { text: tr("最大回复长度（tokens）"); font.pixelSize: 11; color: root.tSub1 }
+                                    GlassTextField {
+                                        id: aiMaxTokensField
+                                        width: parent.width
+                                        theme: root.theme
+                                        placeholder: "600"
+                                        validator: IntValidator { bottom: 64; top: 4096 }
+                                        text: String(settingsPanel.aiMaxTokensDraft)
+                                        onEdited: {
+                                            var v = parseInt(text)
+                                            if (!isNaN(v)) {
+                                                settingsPanel.aiMaxTokensDraft = Math.max(64, Math.min(4096, v))
+                                                settingsPanel.markDirty()
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 测试连接
+                            Row {
+                                width: parent.width
+                                spacing: 12
+                                LiquidGlassButton {
+                                    width: 108
+                                    height: 36
+                                    labelSize: 12
+                                    label: settingsPanel.aiTestBusy ? tr("正在测试…") : tr("测试连接")
+                                    theme: root.theme
+                                    busy: settingsPanel.aiTestBusy
+                                    enabled: !settingsPanel.aiTestBusy
+                                    onClicked: {
+                                        settingsPanel.aiTestBusy = true
+                                        settingsPanel.aiTestOk = false
+                                        settingsPanel.aiTestMsg = ""
+                                        var payload = {
+                                            ai_base_url: aiBaseField.text,
+                                            ai_port: parseInt(aiPortField.text) || 443,
+                                            ai_model: aiModelField.text,
+                                            ai_api_key: aiKeyField.text,
+                                            ai_clear_key: settingsPanel.aiClearKey,
+                                            ai_timeout_sec: parseInt(aiTimeoutField.text) || 60
+                                        }
+                                        try {
+                                            if (!backend.testAiConnection(JSON.stringify(payload))) {
+                                                settingsPanel.aiTestBusy = false
+                                                if (settingsPanel.aiTestMsg === "")
+                                                    settingsPanel.aiTestMsg = tr("测试未开始，请检查填写内容")
+                                            }
+                                        } catch (e) {
+                                            settingsPanel.aiTestBusy = false
+                                            settingsPanel.aiTestMsg = tr("测试失败：") + e
+                                        }
+                                    }
+                                }
+                                Text {
+                                    width: parent.width - 120
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: settingsPanel.aiTestMsg
+                                    visible: text !== ""
+                                    wrapMode: Text.WordWrap
+                                    font.pixelSize: 11
+                                    color: settingsPanel.aiTestOk ? "#34D399" : "#F87171"
+                                }
+                            }
+
+                            Text {
+                                width: parent.width
+                                text: tr("测试连接会真实发送一次极小请求，验证地址、端口、模型和密钥；不会发送天气数据。")
+                                wrapMode: Text.WordWrap
+                                font.pixelSize: 10
+                                color: root.tSub4
                             }
 
                             Item { width: 1; height: 4 }
