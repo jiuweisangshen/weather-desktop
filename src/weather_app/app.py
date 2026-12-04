@@ -9,7 +9,7 @@ import time
 from PySide6.QtCore import QObject, QTimer, Signal, Slot, QUrl
 from PySide6.QtGui import QDesktopServices, QImage
 
-from . import config, fetch, i18n
+from . import ai, config, fetch, i18n
 from .cache import Cache
 
 AUTO_REFRESH_MS = 10 * 60 * 1000  # 每 10 分钟自动刷新
@@ -25,9 +25,16 @@ class Backend(QObject):
     dataLoaded = Signal(dict)
     errorOccurred = Signal(str)
     languageChanged = Signal(str)
+    # AI 天气建议（后台线程 → 主线程信号）
+    aiBusyChanged = Signal(bool)
+    aiAdviceReady = Signal(str)
+    aiAdviceError = Signal(str)
+    aiTestFinished = Signal(bool, str)
     # 内部信号：QTimer 只能在主线程起停，取数线程里的失败要先交回主线程
     _retryNeeded = Signal(int, str)     # (seq, 错误文案) —— 请求安排下一次重试
     _attemptDone = Signal(int)          # (seq) —— 一次取数尝试结束
+    _aiResult = Signal(int, bool, str)  # (seq, ok, 文案) —— AI 请求结束
+    _aiTestResult = Signal(int, bool, str)
 
     def __init__(self, cfg: dict):
         super().__init__()
@@ -55,6 +62,15 @@ class Backend(QObject):
         self._retry_start = 0.0      # 首次失败的时刻（time.monotonic）
         self._retryNeeded.connect(self._on_retry_needed)
         self._attemptDone.connect(self._on_attempt_done)
+
+        # AI 状态：只保留最近一次天气载荷；API Key 永远不进入 QML/日志。
+        self._last_weather = None
+        self._ai_seq = 0
+        self._ai_busy = False
+        self._ai_test_seq = 0
+        self._ai_test_busy = False
+        self._aiResult.connect(self._on_ai_result)
+        self._aiTestResult.connect(self._on_ai_test_result)
 
     def _on_watchdog(self):
         if not self._busy:
@@ -135,6 +151,7 @@ class Backend(QObject):
                 try:
                     payload = i18n.localize(hit)
                     if seq == self._seq:
+                        self._last_weather = payload
                         self.dataLoaded.emit(payload)
                 except Exception:  # noqa: BLE001
                     pass
@@ -152,7 +169,9 @@ class Backend(QObject):
                 return
             self._retry_idx = 0
             self._retry_start = 0.0
-            self.dataLoaded.emit(i18n.localize(payload))
+            payload = i18n.localize(payload)
+            self._last_weather = payload
+            self.dataLoaded.emit(payload)
             self._attemptDone.emit(seq)
             if not is_retry:
                 self._busy = False
@@ -299,6 +318,9 @@ class Backend(QObject):
                     v = default
                 return max(lo, min(hi, v))
 
+            ai_base, ai_port = ai.split_url_port(
+                s.get("ai_base_url", ai.DEFAULT_BASE_URL),
+                _int("ai_port", 443, 1, 65535))
             values = {
                 "refresh_minutes": _int("refresh_minutes", 10, 1, 720),
                 "alarm_minutes": _int("alarm_minutes", 30, 5, 720),
@@ -312,7 +334,20 @@ class Backend(QObject):
                 "mouse_follow": bool(s.get("mouse_follow", True)),
                 "theme": s.get("theme") if s.get("theme") in ("dark", "light") else "dark",
                 "language": i18n.normalize(s.get("language")),
+                "ai_enabled": bool(s.get("ai_enabled", True)),
+                "ai_base_url": ai_base,
+                "ai_port": ai_port,
+                "ai_model": str(s.get("ai_model") or ai.DEFAULT_MODEL).strip()[:120],
+                "ai_timeout_sec": _int("ai_timeout_sec", 60, 5, 300),
+                "ai_temperature": round(_float("ai_temperature", 0.4, 0.0, 2.0), 2),
+                "ai_max_tokens": _int("ai_max_tokens", 600, 64, 4096),
             }
+            # 密钥字段留空 = 保持已保存的 Key；只有明确输入或点“清除”才覆盖。
+            typed_key = s.get("ai_api_key")
+            if isinstance(typed_key, str) and typed_key.strip():
+                values["ai_api_key"] = typed_key.strip()
+            elif bool(s.get("ai_clear_key")):
+                values["ai_api_key"] = ""
             if not self._write_config(values):
                 return False
             self._cfg = config.load_config()
@@ -346,13 +381,131 @@ class Backend(QObject):
             self.report("saveGlassLayout err: " + str(e))
             return False
 
+    # ---------- AI 天气建议 ----------
+    @Slot(result=bool)
+    def aiConfigured(self) -> bool:
+        """QML 判断是否已具备生成条件；不返回任何密钥信息。"""
+        try:
+            return ai.is_configured(config.load_config())
+        except Exception:  # noqa: BLE001
+            return False
+
+    @Slot(result=bool)
+    def requestAiAdvice(self) -> bool:
+        """用后端最近一次天气载荷请求 AI 建议（不联网搜索天气）。"""
+        if self._ai_busy:
+            return False
+        cfg = config.load_config()
+        self._cfg = cfg
+        if not ai.is_configured(cfg):
+            self.aiAdviceError.emit(i18n.tr("AI 尚未配置，请先在“设置 AI”中填写接口、模型和 API Key"))
+            return False
+        if not self._last_weather:
+            self.aiAdviceError.emit(i18n.tr("尚无天气数据，暂时无法生成 AI 建议"))
+            return False
+        self._ai_seq += 1
+        seq = self._ai_seq
+        self._ai_busy = True
+        self.aiBusyChanged.emit(True)
+        threading.Thread(target=self._ai_work, args=(seq, cfg, self._last_weather),
+                         daemon=True).start()
+        return True
+
+    def _ai_work(self, seq: int, cfg: dict, weather: dict):
+        try:
+            text = ai.generate_advice(weather, cfg)
+            self._aiResult.emit(seq, True, text)
+        except ai.AIError as e:
+            self._aiResult.emit(seq, False, self._safe_ai_error(e, cfg))
+        except Exception as e:  # noqa: BLE001
+            self._aiResult.emit(seq, False, i18n.tr("AI 请求失败：") + self._safe_ai_error(e, cfg))
+
+    def _safe_ai_error(self, exc: Exception, cfg: dict) -> str:
+        msg = str(exc or "").strip() or i18n.tr("未知错误")
+        key = str(cfg.get("ai_api_key") or "").strip()
+        if key:
+            msg = msg.replace(key, "***")
+        return msg[:360]
+
+    def _on_ai_result(self, seq: int, ok: bool, text: str):
+        if seq != self._ai_seq:
+            return
+        self._ai_busy = False
+        self.aiBusyChanged.emit(False)
+        if ok:
+            self.aiAdviceReady.emit(text)
+        else:
+            self.aiAdviceError.emit(text)
+
+    @Slot(str, result=bool)
+    def testAiConnection(self, payload: str) -> bool:
+        """用设置页草稿测试连接；只返回成功/错误文案，不回显 Key。"""
+        if self._ai_test_busy:
+            return False
+        try:
+            s = json.loads(payload or "{}")
+            if not isinstance(s, dict):
+                return False
+            cfg = config.load_config()
+            base, port = ai.split_url_port(
+                s.get("ai_base_url", cfg.get("ai_base_url", ai.DEFAULT_BASE_URL)),
+                s.get("ai_port", cfg.get("ai_port", 443)))
+            try:
+                port = max(1, min(65535, int(port)))
+            except (TypeError, ValueError):
+                port = 443
+            cfg.update({
+                "ai_enabled": True,  # 测试不受“启用 AI 建议”开关影响
+                "ai_base_url": base,
+                "ai_port": port,
+                "ai_model": str(s.get("ai_model") or cfg.get("ai_model") or "").strip()[:120],
+                "ai_timeout_sec": max(5, min(300, int(s.get("ai_timeout_sec", 60) or 60))),
+                "ai_temperature": 0.0,
+            })
+            typed = s.get("ai_api_key")
+            if isinstance(typed, str) and typed.strip():
+                cfg["ai_api_key"] = typed.strip()
+            elif bool(s.get("ai_clear_key")):
+                cfg["ai_api_key"] = ""
+            if not ai.is_configured(cfg):
+                self.aiTestFinished.emit(False, i18n.tr("AI 尚未配置，请先填写接口、模型和 API Key"))
+                return False
+        except Exception as e:  # noqa: BLE001
+            self.aiTestFinished.emit(False, i18n.tr("AI 配置格式不正确：") + self._safe_ai_error(e, {}))
+            return False
+        self._ai_test_seq += 1
+        seq = self._ai_test_seq
+        self._ai_test_busy = True
+        threading.Thread(target=self._ai_test_work, args=(seq, cfg), daemon=True).start()
+        return True
+
+    def _ai_test_work(self, seq: int, cfg: dict):
+        try:
+            msg = ai.test_connection(cfg)
+            self._aiTestResult.emit(seq, True, msg)
+        except ai.AIError as e:
+            self._aiTestResult.emit(seq, False, self._safe_ai_error(e, cfg))
+        except Exception as e:  # noqa: BLE001
+            self._aiTestResult.emit(seq, False, i18n.tr("连接失败：") + self._safe_ai_error(e, cfg))
+
+    def _on_ai_test_result(self, seq: int, ok: bool, msg: str):
+        if seq != self._ai_test_seq:
+            return
+        self._ai_test_busy = False
+        self.aiTestFinished.emit(ok, msg)
+
     @Slot(result=str)
     def getSettings(self):
-        """返回当前设置 JSON"""
+        """返回当前设置 JSON（绝不包含 ai_api_key 明文）。"""
         try:
-            path = os.path.join(config.base_dir(), "config.json")
-            with open(path, "r", encoding="utf-8") as f:
-                data = json.load(f)
+            data = config.load_config()
+            ai_base, ai_port = ai.split_url_port(
+                data.get("ai_base_url", ai.DEFAULT_BASE_URL),
+                data.get("ai_port", 443))
+            key_set = bool(str(data.get("ai_api_key") or "").strip())
+            ai_cfg = dict(data)
+            ai_cfg["ai_base_url"] = ai_base
+            ai_cfg["ai_port"] = ai_port
             return json.dumps({
                 "refresh_minutes": data.get("refresh_minutes", 10),
                 "alarm_minutes": data.get("alarm_minutes", 30),
@@ -367,6 +520,15 @@ class Backend(QObject):
                 "glass_layout": data.get("glass_layout", {}),
                 "theme": data.get("theme", "dark"),
                 "language": i18n.normalize(data.get("language")),
+                "ai_enabled": bool(data.get("ai_enabled", True)),
+                "ai_base_url": ai_base or ai.DEFAULT_BASE_URL,
+                "ai_port": ai_port,
+                "ai_model": data.get("ai_model", ai.DEFAULT_MODEL),
+                "ai_timeout_sec": data.get("ai_timeout_sec", 60),
+                "ai_temperature": data.get("ai_temperature", 0.4),
+                "ai_max_tokens": data.get("ai_max_tokens", 600),
+                "ai_has_key": key_set,
+                "ai_configured": ai.is_configured(ai_cfg),
             }, ensure_ascii=False)
         except Exception:
             return json.dumps({
@@ -375,7 +537,11 @@ class Backend(QObject):
                 "backup_source": "auto", "hover_brightness": 1.0,
                 "glass_refraction": 20.0,
                 "glass_float": True, "mouse_follow": True,
-                "glass_layout": {}, "theme": "dark", "language": "zh-CN"
+                "glass_layout": {}, "theme": "dark", "language": "zh-CN",
+                "ai_enabled": True, "ai_base_url": ai.DEFAULT_BASE_URL,
+                "ai_port": 443, "ai_model": ai.DEFAULT_MODEL,
+                "ai_timeout_sec": 60, "ai_temperature": 0.4,
+                "ai_max_tokens": 600, "ai_has_key": False, "ai_configured": False,
             })
 
     @Slot(str)
