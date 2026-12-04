@@ -38,6 +38,15 @@ CONFIG_TEMPLATE = {
     "mouse_follow": True,     # 鼠标跟随高光开关
     "language": "zh-CN",      # 界面语言：zh-CN / zh-TW / en
     "glass_layout": {},       # 玻璃卡片拖动位置 {key: [dx, dy]}
+    # AI 天气建议（OpenAI 兼容接口；本地服务可留空 Key）
+    "ai_enabled": True,
+    "ai_base_url": "https://open.bigmodel.cn/api/paas/v4",
+    "ai_port": 443,
+    "ai_model": "glm-4.7-flash",
+    "ai_api_key": "",
+    "ai_timeout_sec": 60,
+    "ai_temperature": 0.4,
+    "ai_max_tokens": 600,
     "weights": DEFAULT_WEIGHTS,
 }
 
