@@ -57,17 +57,18 @@ Item {
         accentAlpha: btn.active ? 0.46 : (btn.danger && btn.hovered ? 0.78 : 0.0)
     }
 
-    // 未就绪/浅色/激活状态的薄内缘，帮助小按钮在复杂背景上保持轮廓
-    Rectangle {
+    // 未就绪/浅色/激活状态的薄内缘，帮助小按钮在复杂背景上保持轮廓。
+    // 用 SDF 着色器画（RingBorder）而不是 Rectangle 的 border：1px 圆角边框在
+    // DPR 1.25 下会碎成一圈像素点，这里是一条连续的实线。
+    RingBorder {
         anchors.fill: parent
         radius: btn.height / 2
-        color: "transparent"
-        border.width: 1
-        border.color: btn.active ? "#B8E1FF"
-                      : (btn.danger && btn.hovered ? "#FFD7D9"
-                      : (btn.lt ? "#66FFFFFF" : "#38FFFFFF"))
-        opacity: btn.active ? 0.95 : (btn.hovered ? 0.9 : 0.65)
-        Behavior on opacity { NumberAnimation { duration: 160 } }
+        lineWidth: 1.5
+        color: btn.active ? "#D8E8F6FF"
+              : (btn.danger && btn.hovered ? "#E6FFD7D9"
+              : (btn.lt ? "#84FFFFFF" : "#52FFFFFF"))
+        strength: btn.active ? 0.98 : (btn.hovered ? 1.0 : 0.82)
+        Behavior on strength { NumberAnimation { duration: 160 } }
     }
 
     // 危险按钮（关闭）悬停时的液态红底；仍保留玻璃边缘高光

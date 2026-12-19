@@ -26,30 +26,54 @@ layout(std140, binding = 0) uniform buf {
 
 layout(binding = 1) uniform sampler2D bg;
 
-// 圆角矩形 SDF：负值在内部
-float sdRoundBox(vec2 p, vec2 b, float r) {
-    vec2 q = abs(p) - b + vec2(r);
-    return min(max(q.x, q.y), 0.0) + length(max(q, vec2(0.0))) - r;
+// 连续曲率圆角（squircle）：负值在内部。
+// 直边保持笔直；进入转角区后曲率由 0 平滑增长，取代圆弧在切点处的曲率突变。
+// 端头半径接近短边一半（胶囊）时退回圆弧，避免把胶囊端头压成方头。
+float cornerTerm(vec2 m, float r) {
+    // 任一轴为 0 说明还在直边上，必须退化成直线距离，直边不能被拽弯
+    if (m.x < 0.001 || m.y < 0.001) return length(m);
+    vec2 s = m / r;
+    float sx2 = s.x * s.x;
+    float sy2 = s.y * s.y;
+    // (sx^4 + sy^4)^(1/4)：四次超椭圆，切点处曲率为 0，与直边相接无折角
+    return sqrt(sqrt(sx2 * sx2 + sy2 * sy2)) * r;
+}
+
+float sdShape(vec2 p, vec2 b, float r) {
+    float rr = clamp(r, 0.0, min(b.x, b.y));
+    vec2 q = abs(p) - b + vec2(rr);
+    float base = min(max(q.x, q.y), 0.0);
+    vec2 m = max(q, vec2(0.0));
+    float cr = length(m);
+    if (rr > 0.5 && rr < 0.95 * min(b.x, b.y)) cr = cornerTerm(m, rr);
+    return base + cr - rr;
 }
 
 void main() {
     vec2 p = qt_TexCoord0 * cardSize;
     vec2 c = cardSize * 0.5;
-    float d = sdRoundBox(p - c, c, radius);
+    float d = sdShape(p - c, c, radius);
 
-    // 1px 抗锯齿边缘
-    float alpha = smoothstep(0.75, -0.75, d);
+    // 抗锯齿与所有边光带宽都必须用"真实像素距离"，不能直接用 d：
+    // squircle 的 SDF 不是单位梯度（直边≈1.0，45° 附近≈0.84，越靠角越小），
+    // 拿 d 当像素用会让 AA 带和 1px 镜面线在转角处被压缩到亚像素，
+    // 那条亮线就断成一格一格的台阶。用屏幕导数把 d 归一到每像素变化量。
+    float gd = max(length(vec2(dFdx(d), dFdy(d))), 1e-5);
+    float dpx = d / gd;
+
+    // 1.5px 过渡带，位置以真实边缘为中心
+    float alpha = smoothstep(0.75, -0.75, dpx);
     if (alpha < 0.004) discard;
 
     // 有限差分求 SDF 法线
     float e = 1.0;
-    float dx = sdRoundBox(p - c + vec2(e, 0.0), c, radius)
-             - sdRoundBox(p - c - vec2(e, 0.0), c, radius);
-    float dy = sdRoundBox(p - c + vec2(0.0, e), c, radius)
-             - sdRoundBox(p - c - vec2(0.0, e), c, radius);
+    float dx = sdShape(p - c + vec2(e, 0.0), c, radius)
+             - sdShape(p - c - vec2(e, 0.0), c, radius);
+    float dy = sdShape(p - c + vec2(0.0, e), c, radius)
+             - sdShape(p - c - vec2(0.0, e), c, radius);
     vec2 n = normalize(vec2(dx, dy) + vec2(1e-5, 1e-5));
 
-    float edgeDist = max(-d, 0.0);
+    float edgeDist = max(-dpx, 0.0);
     // 折射只保留贴边很窄的一圈：大卡片上不会把整片背景向中心压缩
     float band = min(min(cardSize.x, cardSize.y) * 0.30, 28.0);
     float t = clamp(1.0 - edgeDist / band, 0.0, 1.0);
@@ -81,6 +105,17 @@ void main() {
     float tintMix = tintAlpha * (0.75 + 0.25 * t);
     col = mix(col, tintRGB, tintMix);
 
+    // 浅色主题采样到的是接近纯白的底色，边缘再叠白光只会糊成一团白，
+    // 背光侧的压暗又会变成一圈灰带 —— 所以浅色下先把卡面轻微压暗偏冷，
+    // 让它从背景里"立"起来，再把所有边缘增益统一降权。
+    if (light > 0.5) {
+        // 浅色底本身已接近纯白，卡面往更亮的白推一点，才能和背景拉开层次；
+        // 若是往下压暗，整块就成了用户说的"灰白片"
+        col = mix(col, vec3(0.985, 0.992, 1.0), 0.45);
+    }
+    float gHi = light > 0.5 ? 0.30 : 1.0;
+    float gLo = light > 0.5 ? 0.32 : 1.0;
+
     // 立体光源：太阳方向为基底，鼠标跟随光优先级更高。
     // lightBlend 由 QML 做 360ms 缓动，太阳光 → 鼠标光的切换是丝滑的。
     vec2 sunL = normalize(mix(vec2(-0.6, -0.8), sunDir, sunLevel));
@@ -110,9 +145,11 @@ void main() {
     float bevelInner = 1.0 - smoothstep(0.0, 6.0, edgeDist);
     col += vec3(0.90, 0.96, 1.0) * bevelInner * hi * 0.12 * lm;
 
-    // 外缘 2px 镜面亮线
-    float line = smoothstep(2.2, 0.2, edgeDist);
-    col += vec3(1.0) * line * (0.06 + 0.18 * hi) * lm;
+    // 外缘 1px 镜面亮线：用真实像素单位的高斯环，而不是硬 smoothstep。
+    // 硬边在圆弧上只有 1 个采样点能踩中峰值，转角处亮线就会一格亮一格暗，
+    // 看起来像"逐像素的马赛克"；高斯环跨 3 个像素，任何采样位置都能拿到接近的峰值。
+    float rim = exp(-pow(max(edgeDist - 0.9, 0.0) / 1.7, 2.0));
+    col += vec3(1.0) * rim * (0.07 + 0.16 * hi) * lm;
 
     // 内侧 4~7px 暗线：玻璃厚底的内阴影，只影响一条细边
     float innerLine = smoothstep(3.0, 4.5, edgeDist) * (1.0 - smoothstep(5.5, 7.5, edgeDist));
@@ -135,7 +172,7 @@ void main() {
         float hk = light > 0.5 ? 0.40 : 1.0;
 
         col += vec3(0.86, 0.93, 1.0) * glow * hover * 0.07 * hk;
-        col += vec3(1.0) * spec * hover * 0.20 * hk;
+        col += vec3(1.0) * spec * hover * 0.20 * hk * (light > 0.5 ? 0.55 : 1.0);
         col += vec3(0.92, 0.96, 1.0) * rimHover * hover * 0.07 * hk;
     }
 

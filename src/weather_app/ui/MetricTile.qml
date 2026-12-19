@@ -9,7 +9,11 @@ GlassCard {
     property string value: "--"
     property string sub: ""
     property color valueColor: tile.theme === "light" ? "#1C2B4A" : "#FFFFFF"
-    property string theme: "dark"
+    // theme 继承自 GlassCard 的 theme 属性（重复声明会让 GlassCard 内部 lt 读不到浅色）
+    // 该磁贴是否正处于放大展开状态
+    property bool active: false
+
+    signal clicked()
 
     width: parent.width
     height: 132
@@ -49,5 +53,28 @@ GlassCard {
                 anchors.baseline: valueText.baseline
             }
         }
+    }
+
+    // 选中态：底部一条细亮线
+    Rectangle {
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 6
+        width: tile.active ? 26 : 0
+        height: 2
+        radius: 1
+        color: tile.theme === "light" ? "#007AFF" : "#8FD4FF"
+        Behavior on width {
+            NumberAnimation { duration: 220; easing.type: Easing.OutCubic }
+        }
+    }
+
+    // 点击展开 24/48 小时详情（放在内容层之上，编辑模式的拖动层仍在上层）
+    MouseArea {
+        anchors.fill: parent
+        z: 2
+        acceptedButtons: Qt.LeftButton
+        cursorShape: Qt.PointingHandCursor
+        onClicked: tile.clicked()
     }
 }

@@ -125,15 +125,21 @@ Item {
     property real refraction: (glassWindowItem && glassWindowItem.glassRefraction !== undefined)
                               ? glassWindowItem.glassRefraction : 20.0
     property real dispersion: 0.10
-    property vector3d tintRGB: lt ? Qt.vector3d(0.97, 0.98, 1.0)
+    // 浅色主题背景是一整片浅蓝渐变，玻璃采样到的色阶本身偏灰偏暗，
+    // 所以用高 alpha 的近白 tint 把它压成一块"亮白玻璃片"，
+    // 边界交给着色器里的冷灰定形线，漂浮感交给投影。
+    property vector3d tintRGB: lt ? Qt.vector3d(0.985, 0.992, 1.0)
                                   : Qt.vector3d(0.04, 0.07, 0.14)
-    property real tintAlpha: lt ? 0.04 : 0.16
+    property real tintAlpha: lt ? 0.86 : 0.16
 
     // 悬浮浮动：纯视觉缩放，不占布局、不触发重排
     readonly property bool hoverScaleEnabled: gcard.hoverable && gcard.floatEnabled && gcard.animLevel !== "off"
+    // 缩放幅度按卡片宽度收：小卡 3%，整行宽卡（月相）缩到 ~1%，否则 3% 的放大在
+    // 1500px 宽的卡上就是左右各顶出去 20 多像素，看着像"整块冲出边框"。
+    readonly property real hoverScale: 1.0 + 0.03 * Math.min(1.0, 420 / Math.max(gcard.width, 1))
     // 拖动时像 iOS 图标一样轻微抬起；松手后回落到 1.0
     scale: gcard.dragging ? (gcard.animLevel === "off" ? 1.0 : 1.055)
-                          : ((gcard.hovered && gcard.hoverScaleEnabled) ? 1.03 : 1.0)
+                          : ((gcard.hovered && gcard.hoverScaleEnabled) ? gcard.hoverScale : 1.0)
     z: (gcard.dragging || gcard.settling) ? 30 : 0
     Timer {
         id: settleTimer

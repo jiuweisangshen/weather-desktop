@@ -31,6 +31,7 @@ CONFIG_TEMPLATE = {
     "timeout_sec": 20,        # 单个网络请求超时（秒）
     "temp_unit": "C",         # 温度单位：C / F
     "anim_level": "full",     # 动画效果：full / simple / off
+    "bg_motion": True,        # 背景动效：动态（缩略图和云层缓动）/ 静态
     "backup_source": "auto",  # 备用数据源：auto / wttr / chinacom
     "hover_brightness": 1.0,  # 鼠标跟随亮度：0.0 ~ 2.0（无极调节）
     "glass_refraction": 20.0, # 玻璃边缘折射强度：0.0 ~ 60.0（无极调节）
@@ -38,6 +39,10 @@ CONFIG_TEMPLATE = {
     "mouse_follow": True,     # 鼠标跟随高光开关
     "language": "zh-CN",      # 界面语言：zh-CN / zh-TW / en
     "glass_layout": {},       # 玻璃卡片拖动位置 {key: [dx, dy]}
+    "close_action": "ask",    # 关闭按钮行为：ask（首次询问）/ tray（收进托盘）/ quit（直接退出）
+    "win_maximized": True,    # 主窗口上次是否为最大化（重启时恢复，避免每次都回到窗口态）
+    "widget_enabled": False,  # 桌面小组件开关
+    "widget_pos": [],         # 小组件位置 [x, y]，空数组表示自动放主屏右上角
     # AI 天气建议（OpenAI 兼容接口；本地服务可留空 Key）
     "ai_enabled": True,
     "ai_base_url": "https://open.bigmodel.cn/api/paas/v4",

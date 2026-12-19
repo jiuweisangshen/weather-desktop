@@ -102,7 +102,9 @@ def cache_key(query: str, cfg: dict) -> str:
     return ("@auto:" + remember).lower() if remember else "@auto"
 
 
-def fetch_weather(query: str = None, cfg: dict = None, use_cache: bool = True) -> dict:
+def fetch_weather(query: str = None, cfg: dict = None, use_cache: bool = True,
+                  loc: dict = None) -> dict:
+    """loc：地区选择器已经解析好的坐标（省/市/区县三级），传了就跳过地名解析。"""
     cfg = cfg or _cfg.load_config()
     key = cache_key(query or "", cfg)
     cache = Cache(cfg)
@@ -116,7 +118,8 @@ def fetch_weather(query: str = None, cfg: dict = None, use_cache: bool = True) -
     timeout_sec = _timeout_sec(cfg)
 
     try:
-        loc = _resolve_location(query, cfg, timeout_sec)
+        if loc is None:
+            loc = _resolve_location(query, cfg, timeout_sec)
     except Exception:  # noqa: BLE001  定位失败不得阻塞首屏
         # 用户显式输入了城市但解析失败：如实报错，避免静默显示北京
         if query and query.strip():

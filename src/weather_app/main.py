@@ -22,7 +22,7 @@ _src = os.path.dirname(_here)
 if _src not in sys.path:
     sys.path.insert(0, _src)
 
-from PySide6.QtCore import Q_ARG, QCoreApplication, QMetaObject, QObject, QTimer, Qt, QUrl  # noqa: E402
+from PySide6.QtCore import Q_ARG, QCoreApplication, QMetaObject, QObject, QRect, QTimer, Qt, QUrl, Slot  # noqa: E402
 from PySide6.QtGui import QFont, QGuiApplication, QIcon  # noqa: E402
 from PySide6.QtNetwork import QLocalServer, QLocalSocket  # noqa: E402
 from PySide6.QtQml import QQmlApplicationEngine  # noqa: E402
@@ -36,6 +36,39 @@ def _single_instance_name() -> str:
     import hashlib
     u = (os.environ.get("USERNAME") or "user").lower()
     return "weather-app-single-" + hashlib.md5(u.encode("utf-8")).hexdigest()[:10]
+
+
+_SINGLE_HOLDER: dict = {}
+
+
+def _acquire_single_mutex() -> bool:
+    """用内核命名互斥体做单实例判定（Windows 上是原子的，没有管道那种竞态）。
+
+    返回 True = 本进程是唯一实例，继续启动；
+    返回 False = 已有实例（可能还在初始化），本进程应唤起它后退出。
+    互斥体句柄保存在模块级 dict 里，进程存活期间不释放；进程退出时由内核回收。
+    """
+    if sys.platform != "win32":
+        return True
+    try:
+        import ctypes
+
+        k32 = ctypes.windll.kernel32
+        name = "Local\\" + _single_instance_name()
+        k32.CreateMutexW.restype = ctypes.c_void_p
+        k32.SetLastError(0)
+        h = k32.CreateMutexW(None, False, name)
+        if not h:
+            return True
+        # ERROR_ALREADY_EXISTS = 183
+        if k32.GetLastError() == 183:
+            k32.CloseHandle(ctypes.c_void_p(h))
+            return False
+        _SINGLE_HOLDER["mutex"] = h
+        return True
+    except Exception:  # noqa: BLE001
+        # 拿不到互斥体就当唯一实例，宁可多开也不要打不开
+        return True
 
 
 def _win32_find_window(hint: str) -> int:
@@ -159,8 +192,13 @@ def _activate_window(win) -> None:
 
 def _serve_single_instance(app, name: str, holder: dict):
     """注册命名管道监听；返回 None 表示已被别的实例抢先（本次应退出）。
-    holder 里保存当前窗口引用——界面重建（切换语言）后窗口对象会换新，监听回调要跟着走。"""
-    QLocalServer.removeServer(name)  # 清理上次异常退出残留的管道
+    holder 里保存当前窗口引用——界面重建（切换语言）后窗口对象会换新，监听回调要跟着走。
+
+    注意：这里不能像以前那样无条件 removeServer。进程刚启动的一两秒里用户连点，
+    会拉起第二份；第二份若把管道删掉，第一份的监听就失效，而 Windows 命名管道
+    又允许多个进程各自建同名实例，结果就是真的开出多个窗口。
+    实例归属已由内核互斥体 _acquire_single_mutex() 判定，走到这里的只有唯一实例，
+    所以只在 listen 真失败时才清理一次残留管道重试。"""
     srv = QLocalServer(app)
 
     def _on_connection():
@@ -192,6 +230,10 @@ def _serve_single_instance(app, name: str, holder: dict):
 
     srv.newConnection.connect(_on_connection)
     ok = srv.listen(name)
+    if not ok:
+        # 上次异常退出留下的死管道：清掉再试一次
+        QLocalServer.removeServer(name)
+        ok = srv.listen(name)
     if os.environ.get("WEATHER_SINGLE_DEBUG"):
         print(f"[single] listen name={name} ok={ok} full={srv.fullServerName()} err={srv.errorString()}",
               flush=True)
@@ -257,22 +299,92 @@ def _fix_win32_window(win) -> None:
         pass
 
 
+class _Translator(QObject):
+    """给独立 QML 组件用的全局翻译入口（等价于 main.qml 里的 tr()）。"""
+
+    @Slot(str, result=str)
+    def tr(self, text: str) -> str:
+        try:
+            return i18n.tr(str(text))
+        except Exception:  # noqa: BLE001
+            return str(text)
+
+
+def _install_tray(app, holder: dict):
+    """系统托盘图标：单击/双击把主窗口叫回来。
+    托盘图标不依赖 QMenu，所以 QGuiApplication 下也能用。"""
+    if sys.platform != "win32" or os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+        return None
+    try:
+        from PySide6.QtWidgets import QSystemTrayIcon
+    except Exception:  # noqa: BLE001
+        print("tray: QtWidgets 不可用，跳过托盘", flush=True)
+        return None
+    icon_path = os.path.join(config.assets_dir(), "appicon", "app_icon.ico")
+    if not os.path.exists(icon_path):
+        return None
+    try:
+        tray = QSystemTrayIcon(QIcon(icon_path), app)
+        tray.setToolTip(config.APP_TITLE)
+        tray.setVisible(True)
+
+        def _on_activated(reason):
+            try:
+                win = holder.get("win")
+                # 右键：弹自绘菜单（显示主界面 / 小组件开关 / 设置 / 退出）
+                if reason == QSystemTrayIcon.ActivationReason.Context:
+                    if win is not None and sys.platform == "win32":
+                        from PySide6.QtGui import QCursor
+                        p = QCursor.pos()
+                        be = holder.get("backend")
+                        if be is not None:
+                            be.trayMenuRequested.emit(p.x(), p.y())
+                    return
+                if reason in (QSystemTrayIcon.ActivationReason.Trigger,
+                              QSystemTrayIcon.ActivationReason.DoubleClick):
+                    if win is not None:
+                        win.showNormal()
+                        win.raise_()
+                        win.requestActivate()
+                        QTimer.singleShot(0, lambda: _fix_win32_window(win))
+            except Exception as e:  # noqa: BLE001
+                print("tray activate failed:", e, flush=True)
+
+        tray.activated.connect(_on_activated)
+        holder["tray"] = tray
+        print("tray: 已创建", flush=True)
+        return tray
+    except Exception as e:  # noqa: BLE001
+        print("tray: 创建失败", e, flush=True)
+        return None
+
+
 def _build_ui(backend, cfg: dict):
     """创建 QML 引擎并加载主界面，返回 (engine, rootWindow)。"""
     engine = QQmlApplicationEngine()
     ctx = engine.rootContext()
     ctx.setContextProperty("backend", backend)
+    # 组件里（GlassTextField 之类）拿不到 root 上的 tr()，单独给一个全局翻译入口
+    ctx.setContextProperty("qstr", _Translator())
     ctx.setContextProperty("res", config.assets_dir())
     ctx.setContextProperty("appTitle", i18n.tr(config.APP_TITLE))
     ctx.setContextProperty("initialTheme", cfg.get("theme", "dark"))
     ctx.setContextProperty("initialTempUnit", cfg.get("temp_unit", "C"))
     ctx.setContextProperty("initialAnimLevel", cfg.get("anim_level", "full"))
+    ctx.setContextProperty("initialBgMotion", bool(cfg.get("bg_motion", True)))
     ctx.setContextProperty("initialHoverBrightness", cfg.get("hover_brightness", 1.0))
     ctx.setContextProperty("initialGlassRefraction", cfg.get("glass_refraction", 20.0))
     ctx.setContextProperty("initialGlassFloat", bool(cfg.get("glass_float", True)))
     ctx.setContextProperty("initialMouseFollow", bool(cfg.get("mouse_follow", True)))
     ctx.setContextProperty(
         "initialGlassLayout", json.dumps(cfg.get("glass_layout") or {}, ensure_ascii=False))
+    # 关闭行为 / 桌面小组件
+    ctx.setContextProperty("initialCloseAction", str(cfg.get("close_action") or "ask"))
+    # 主窗口上次是不是最大化：重启后按这个恢复，不再每次掉回 1260×860
+    ctx.setContextProperty("initialMaximized", bool(cfg.get("win_maximized", True)))
+    ctx.setContextProperty("initialWidgetEnabled", bool(cfg.get("widget_enabled", False)))
+    ctx.setContextProperty(
+        "initialWidgetPos", json.dumps(cfg.get("widget_pos") or [], ensure_ascii=False))
     # 玻璃背景纹理缩放：1.0 = 全分辨率（最清晰、最费），0.6 = 更省 GPU
     try:
         ctx.setContextProperty("perfTexScale",
@@ -398,14 +510,27 @@ def main() -> int:
     app.setApplicationName(config.APP_NAME)
     app.setApplicationDisplayName(config.APP_TITLE)
     _prof("qapp")
+
+    # 单实例：内核命名互斥体（原子操作，没有"检查→占用"之间的空窗）。
+    # 抢不到说明已有实例——可能就是上一秒连点拉起、此刻还在初始化的那一份，
+    # 所以先重试唤起它，等它把管道建好后正前置前，然后本进程直接退出。
+    single_name = _single_instance_name()
+    if not out:
+        if not _acquire_single_mutex():
+            import time as _time
+
+            deadline = _time.time() + 12.0
+            while _time.time() < deadline:
+                if _raise_existing_instance(single_name):
+                    return 0
+                _time.sleep(0.25)
+            return 0
+        if _raise_existing_instance(single_name):
+            return 0
+    _prof("single-check")
+
     _ensure_fonts(app)
     _prof("fonts")
-
-    # 单实例：已有窗口在跑就唤起它并立刻退出（连点多次不会开出一堆窗口）
-    single_name = _single_instance_name()
-    if not out and _raise_existing_instance(single_name):
-        return 0
-    _prof("single-check")
 
     icon_path = os.path.join(config.assets_dir(), "appicon", "app_icon.ico")
     if os.path.exists(icon_path):
@@ -444,16 +569,25 @@ def main() -> int:
 
     if not out:
         # 真实窗口：启动直接最大化（无边框窗口原生任务栏样式修复：最小化恢复 / 任务栏点击）
-        holder = {"win": win, "engines": [engine]}
+        holder = {"win": win, "engines": [engine], "backend": backend}
         server = _serve_single_instance(app, single_name, holder)
         if server is None:
             # 竞态兜底：几乎同时启动的另一份已先抢到管道，本份静默退出
             return 0
 
         _install_language_switch(backend, holder, icon_path)
+        # 小组件用 system region 裁掉多余透明区，需要拿到主窗口句柄来 SetWindowRgn
+        backend._win = win
+        # 关到托盘后即使主窗口/小组件都不可见也不能退出进程
+        app.setQuitOnLastWindowClosed(False)
+        _install_tray(app, holder)
         if os.environ.get("WEATHER_PROFILE"):
             _install_diag(backend, win)
-        win.showMaximized()
+        # 按上次退出时的窗口状态打开：最大化就最大化，否则回到窗口态
+        if bool(cfg.get("win_maximized", True)):
+            win.showMaximized()
+        else:
+            win.show()
         _prof("show")
         QTimer.singleShot(0, lambda: _fix_win32_window(win))
         return app.exec()
@@ -491,6 +625,72 @@ def main() -> int:
                 for _ in range(6):
                     app.processEvents()
                     time.sleep(0.1)
+        if "--region" in sys.argv:
+            # 地区选择面板截图验证：直接打开；可选 --pick 省号,市号,区号 预选三级
+            rp = win.findChild(QObject, "regionPicker")
+            if rp:
+                rp.setProperty("opened", True)
+                pick = ""
+                if "--pick" in sys.argv:
+                    j = sys.argv.index("--pick")
+                    if j + 1 < len(sys.argv):
+                        pick = sys.argv[j + 1]
+                if pick:
+                    parts = (pick.split(",") + ["", "", ""])[:3]
+                    for _ in range(8):
+                        app.processEvents()
+                        time.sleep(0.08)
+                    if parts[0]:
+                        rp.setProperty("provIdx", int(parts[0]))
+                    for _ in range(6):
+                        app.processEvents()
+                        time.sleep(0.08)
+                    if parts[1]:
+                        rp.setProperty("cityIdx", int(parts[1]))
+                    if parts[2]:
+                        rp.setProperty("areaIdx", int(parts[2]))
+                for _ in range(10):
+                    app.processEvents()
+                    time.sleep(0.1)
+        if "--settings" in sys.argv:
+            # 设置页截图验证：--settings <general|data|widget|anim|ai|about> [--dump-geo]
+            sp = win.findChild(QObject, "settingsPanel")
+            page = "general"
+            k = sys.argv.index("--settings")
+            if k + 1 < len(sys.argv) and not sys.argv[k + 1].startswith("--"):
+                page = sys.argv[k + 1]
+            if sp:
+                QMetaObject.invokeMethod(sp, "open", Qt.ConnectionType.DirectConnection)
+                for _ in range(10):
+                    app.processEvents()
+                    time.sleep(0.1)
+                sp.setProperty("page", page)
+                for _ in range(14):
+                    app.processEvents()
+                    time.sleep(0.12)
+                print("[set] _open=%s visible=%s opacity=%.2f page=%s" % (
+                    sp.property("_open"), sp.property("visible"),
+                    sp.property("opacity"), sp.property("page")))
+                if "--dump-geo" in sys.argv:
+                    for nm in ("glassInfo", "aiIntro", "aboutText", "fbCol"):
+                        o = win.findChild(QObject, nm)
+                        if o is None:
+                            print("[geo]", nm, "not found")
+                            continue
+                        print("[geo] %-10s x=%.0f w=%.0f parentW=%.0f  text w=%.0f" % (
+                            nm, o.property("x"), o.property("width"), o.parent().property("width"),
+                            (o.findChildren(QObject) or [None])[1].property("width")
+                            if len(o.findChildren(QObject)) > 1 else -1))
+                try:
+                    if os.path.exists(out):
+                        os.remove(out)
+                    _img = win.grabWindow()
+                    _img.save(out)
+                    print("screenshot saved:", out)
+                    return 0
+                except Exception as _e:  # noqa: BLE001
+                    print("panel grab failed:", _e)
+
         try:
             if os.path.exists(out):
                 os.remove(out)

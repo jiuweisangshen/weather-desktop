@@ -19,6 +19,15 @@ Window {
     // 避免"一次 wd 赋值 = 整页重排"卡掉一秒。
     property var hourlyArr: []
     property var dailyArr: []
+    // 指标展开卡：expandKey 为空表示没展开；否则是正在放大的磁贴 key
+    property string expandKey: ""
+    // 正在播放收起动画：期间保留 expandKey / 数据，动画结束才清空
+    property bool expandClosing: false
+    property string expandTitle: ""
+    property string expandUnit: ""
+    property string expandValue: ""
+    property string expandSub: ""
+    property string expandIcon: ""
     property bool loading: false
     property bool hasData: false       // 是否已有可显示数据（缓存或网络）
     property bool settingsOpen: false  // 设置面板是否打开（第二层）
@@ -29,11 +38,74 @@ Window {
     property bool aiBusy: false
     property string aiModelName: ""
     property bool aiReady: false
+    // 反馈：状态放在界面层，access key 只留在 Python 侧的 config.json
+    property bool fbBusy: false
+    property bool fbOk: false
+    property string fbMsg: ""
+    property bool fbReady: false
     property bool bgA: true
     property real dMin: 0
     property real dMax: 40
     readonly property bool maximized: visibility === Window.Maximized
     property bool suggTest: false  // 截图验证用：强制显示候选栏
+
+    // ===== 关闭行为：ask（首次询问）/ tray（收进托盘）/ quit（直接退出）=====
+    property string closeAction: (typeof initialCloseAction !== "undefined") ? initialCloseAction : "ask"
+    property bool closeAskOpen: false
+    property bool bypassClose: false
+    // ===== 桌面小组件 =====
+    property bool widgetEnabled: (typeof initialWidgetEnabled !== "undefined") ? !!initialWidgetEnabled : false
+
+    onClosing: function (close) {
+        if (root.bypassClose)
+            return
+        // 先不关窗口：等用户在弹出的两个选项里二选一
+        close.accepted = false
+        if (root.closeAction === "ask") {
+            root.closeAskOpen = true
+        } else if (root.closeAction === "quit") {
+            root.bypassClose = true
+            Qt.quit()
+        } else {
+            root.hideToTray()
+        }
+    }
+
+    function hideToTray() {
+        root.closeAskOpen = false
+        root.visible = false
+    }
+
+    // 从托盘/小组件唤回主界面：恢复上次的窗口状态（最大化或窗口态）并置前
+    function showFromTray() {
+        root.visible = true
+        if (root.initMaximized || root.lastVis === Window.Maximized)
+            root.showMaximized()
+        else
+            root.showNormal()
+        root.raise()
+        root.requestActivate()
+        restoreFix.start()
+    }
+
+    function chooseCloseAction(action) {
+        root.closeAction = action
+        try { backend.setCloseAction(action) } catch (e) {}
+        root.closeAskOpen = false
+        if (action === "tray") {
+            root.hideToTray()
+        } else {
+            root.bypassClose = true
+            Qt.quit()
+        }
+    }
+
+    // 动态背景：云层/光线极缓慢漂移（静态模式下完全静止，省 GPU）
+    property bool bgMotion: (typeof initialBgMotion !== "undefined") ? !!initialBgMotion : true
+
+    // 刷新时的窗口边缘跑马灯：点击刷新按钮置 1，加载结束后淡回 0
+    property real edgeGlowIntensity: 0
+    Behavior on edgeGlowIntensity { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
 
     // ===== 液态玻璃：整窗背景纹理（供 GlassCard 采样） =====
     property Item glassTexture: bgTex
@@ -99,6 +171,12 @@ Window {
         try { return backend.translate(text) } catch (e) { return text }
     }
 
+    // 地名：中文原样 / 繁体转写 / 英文用拼音。城市、省、国家都走这里。
+    function placeName(text) {
+        if (!text) return text
+        try { return backend.placeText(text) } catch (e) { return text }
+    }
+
     // 读取 AI 是否可用（只返回布尔/模型名，不接触 API Key）
     function refreshAiStatus() {
         try { root.aiReady = backend.aiConfigured() } catch (e) { root.aiReady = false }
@@ -147,7 +225,9 @@ Window {
     onSolarElevChanged: root.touchGlass()
 
     // ===== 窗口状态记忆（修复：最大化→最小化→任务栏恢复 保持最大化） =====
-    property int lastVis: Window.Windowed   // 最近一次非最小化可见状态
+    // 同时把"是否最大化"落到 config：重启后按上次的状态打开（initialMaximized）。
+    property bool initMaximized: (typeof initialMaximized !== "undefined") ? !!initialMaximized : true
+    property int lastVis: root.initMaximized ? Window.Maximized : Window.Windowed
     property bool wasMin: false             // 是否经过最小化
     property bool _restoring: false         // 防递归
     property rect _windowedGeo: Qt.rect(0, 0, 1260, 860)  // 最大化前的窗口位置/尺寸
@@ -164,6 +244,16 @@ Window {
     onYChanged: root.saveWindowedGeo()
     onWidthChanged: { root.saveWindowedGeo(); root.touchGlass() }
     onHeightChanged: { root.saveWindowedGeo(); root.touchGlass() }
+
+    // 是否允许把窗口状态写回配置。启动瞬间 Qt 会先报一次 Windowed 再变成 Maximized，
+    // 若立刻落盘就会把"上次是最大化"覆盖成 false，下次启动又掉回窗口态。延迟 1.5s 再启用。
+    property bool winStateArmed: false
+    Timer {
+        interval: 1500
+        repeat: false
+        running: true
+        onTriggered: root.winStateArmed = true
+    }
 
     onVisibilityChanged: function (visibility) {
         if (root._restoring) return
@@ -183,6 +273,10 @@ Window {
         }
         if (visibility !== Window.Minimized) root.lastVis = visibility
         if (visibility === Window.Windowed) root.saveWindowedGeo()
+        // 落盘"是否最大化"，下次启动直接恢复
+        if (root.winStateArmed && (visibility === Window.Maximized || visibility === Window.Windowed)) {
+            try { backend.setWindowMaximized(visibility === Window.Maximized) } catch (e) {}
+        }
     }
 
     // ===== 雨天判定（雨滴动效开关） =====
@@ -276,6 +370,67 @@ Window {
         return root.fmtT(v) + (unit === false ? "°" : "°" + root.tempUnit)
     }
 
+    // ===== 指标 / 月相：点击原地放大成 48 小时横卡 =====
+    // 再点同一块收起；收起动画播完由 expandCard.closed 清空 expandKey
+    function expandMetric(key, title, unit, value, sub, iconKey, src) {
+        if (root.expandKey === key) {
+            root.closeExpand()
+            return
+        }
+        var wasOpen = expandCard.open
+        root.expandTitle = title
+        root.expandUnit = unit
+        root.expandValue = value
+        root.expandSub = sub
+        root.expandIcon = iconKey
+        if (!wasOpen && src) {
+            var p = src.mapToItem(metricHost, 0, 0)
+            expandCard.seed(p.x, p.y, src.width, src.height)
+        }
+        root.expandClosing = false
+        root.expandKey = key
+        expandCard.open = true
+    }
+
+    function closeExpand() {
+        if (root.expandKey === "" || root.expandClosing)
+            return
+        root.expandClosing = true
+        expandAutoCloseTimer.stop()
+        expandCard.open = false
+    }
+
+    // 逐小时序列（固定 48 小时）：字段直接取 aggregate.py 产出的 hourly 项
+    function buildSeries(key) {
+        if (key === "")
+            return []
+        if (key === "m_moon")
+            return moonCard.hourlySeries(48)
+
+        var src = root.hourlyArr || []
+        var out = []
+        for (var i = 0; i < src.length && out.length < 48; i++) {
+            var it = src[i] || {}
+            var v = null
+            if (key === "m_thermo") v = it.feels
+            else if (key === "m_humidity") v = it.humidity
+            else if (key === "m_pressure") v = it.pressure
+            else if (key === "m_visibility") v = it.vis
+            else if (key === "m_winddir") v = it.wind
+            else if (key === "m_gust") v = it.gust
+            else if (key === "m_uv") v = it.uv
+            else if (key === "m_precip") v = it.precip
+            out.push({ "t": it.time || "--:--", "v": (v === null || v === undefined) ? null : v })
+        }
+        return out
+    }
+
+    // ===== 文本框右键菜单（Win11 风格，全窗口共用一份） =====
+    // 任意 TextField / TextInput / TextEdit 右键时调 root.showTextMenu(target, x, y)
+    function showTextMenu(field, gx, gy) {
+        textMenu.popupFor(field, gx, gy)
+    }
+
     // ===== 刷新反馈 / 设置保存 / 玻璃位置编辑 =====
     function showToast(msg, color, ms) {
         toastText.text = msg || ""
@@ -302,6 +457,14 @@ Window {
         var s = meta.updated_full || meta.updated || ""
         if (s.length >= 16) return s.substring(5, 16).replace("T", " ")
         return s
+    }
+
+    // 滚动时逐帧同步玻璃卡片取景（mapToItem 很便宜，不重抓纹理）
+    function syncGlassNow() {
+        for (var i = 0; i < root.glassCards.length; i++) {
+            var c = root.glassCards[i]
+            if (c && c.refreshPos) c.refreshPos()
+        }
     }
 
     function updateCardLayout(key, dx, dy) {
@@ -492,6 +655,55 @@ Window {
         easing.type: Easing.OutCubic
     }
 
+    // ===== 展开卡：放大后确保整块落在可视区 =====
+    NumberAnimation {
+        id: expandScrollAnim
+        target: content
+        property: "contentY"
+        duration: 320
+        easing.type: Easing.OutCubic
+    }
+
+    Timer {
+        id: expandRevealTimer
+        interval: 220
+        repeat: false
+        onTriggered: root.revealExpand()
+    }
+
+    function revealExpand() {
+        if (root.expandKey === "" || root.expandClosing || !content)
+            return
+        var p = metricHost.mapToItem(content.contentItem, 0, 0)
+        var bottom = p.y + metricHost.height + 16
+        if (bottom > content.contentY + content.height) {
+            var maxY = Math.max(0, content.contentHeight - content.height)
+            expandScrollAnim.stop()
+            expandScrollAnim.to = Math.min(maxY, bottom - content.height)
+            expandScrollAnim.start()
+        }
+    }
+
+    onExpandKeyChanged: {
+        if (root.expandKey !== "") {
+            expandRevealTimer.restart()
+            // 展开后 15 秒自动收起，避免一直占着整行高度
+            expandAutoCloseTimer.restart()
+        } else {
+            expandAutoCloseTimer.stop()
+        }
+    }
+
+    Timer {
+        id: expandAutoCloseTimer
+        interval: 15000
+        repeat: false
+        onTriggered: {
+            if (root.expandKey !== "" && !root.expandClosing)
+                root.closeExpand()
+        }
+    }
+
     // ================= 窗口圆角外壳 =================
     Rectangle {
         id: chrome
@@ -501,6 +713,12 @@ Window {
         color: "transparent"
         border.width: root.maximized ? 0 : 1
         border.color: root.tChromeBd
+
+        // 文本框右键菜单（Win11 样式）。放在 chrome 里，坐标与场景坐标一致。
+        GlassMenu {
+            id: textMenu
+            theme: root.theme
+        }
 
         // 全窗口鼠标跟踪：卡片缝隙、标题栏等没有 MouseArea 的地方也能更新光点。
         // passive handler，不抢卡片/按钮的鼠标事件。
@@ -535,6 +753,8 @@ Window {
             }
 
             // ---------- 天气实景背景（深色主题：随当前天气状况切换，苹果天气风格；浅色主题隐藏） ----------
+            // 照片本身静止 1:1（玻璃采样坐标固定不变）。动态背景（云/阳光/月光/雾/雨丝/雪花分层）已整项下线，
+            // 原件与素材一起放在 F:\weather\_临时回收站\动态背景_20261219，要恢复直接搬回并还原 main.qml 这段。
             // 异步解码：启动时先出渐变底，JPEG 在解码线程里完成后再淡入，首帧不再等图片
             Image {
                 id: bgImage
@@ -653,6 +873,7 @@ Window {
 
             // 标题
             Row {
+                id: titleRow
                 anchors.left: parent.left
                 anchors.leftMargin: 28
                 anchors.verticalCenter: parent.verticalCenter
@@ -752,11 +973,11 @@ Window {
                 }
             }
 
-            // 搜索框
+            // 搜索框：左缘跟随标题行实际宽度（英文标题更宽时不会压到“编辑/设置”按钮）
             Rectangle {
                 id: searchBox
-                anchors.left: parent.left
-                anchors.leftMargin: 300
+                anchors.left: titleRow.right
+                anchors.leftMargin: 68
                 anchors.right: parent.right
                 // 右侧有 3 个 36px 按钮 + 108px 窗口控制胶囊（246px）+ 28px 边距，留 316px 防重叠
                 anchors.rightMargin: 316
@@ -781,7 +1002,7 @@ Window {
                     objectName: "searchField"
                     anchors.fill: parent
                     anchors.leftMargin: 42
-                    anchors.rightMargin: 14
+                    anchors.rightMargin: 50
                     background: Item {}
                     color: root.tMain
                     placeholderText: tr("搜索城市，如：北京 / 上海 / 广州…")
@@ -789,8 +1010,11 @@ Window {
                     font.pixelSize: 14
                     verticalAlignment: Text.AlignVCenter
                     selectByMouse: true
-                    onTextChanged: {
-                        var q = text.trim()
+                    // 输入法组字（preedit，如拼音未上屏）也算实时输入：优先用组字串查询
+                    function refreshSuggest() {
+                        var pre = ""
+                        try { pre = preeditText || "" } catch (e) { pre = "" }
+                        var q = (pre.length > 0 ? pre : text).trim()
                         if (q.length >= 1) {
                             var arr = []
                             try { arr = JSON.parse(backend.suggest(q)) } catch (e) {}
@@ -803,14 +1027,88 @@ Window {
                             suggestPanel.visible = false
                         }
                     }
+                    onTextChanged: {
+                        if (regionPicker.opened) regionPicker.opened = false
+                        refreshSuggest()
+                    }
+                    onPreeditTextChanged: refreshSuggest()
                     onActiveFocusChanged: {
                         if (!activeFocus) suggestPanel.visible = false
+                        else refreshSuggest()
                     }
                     onAccepted: {
                         suggestPanel.visible = false
                         var q = text.trim()
+                        if (!q) {
+                            try { q = (preeditText || "").trim() } catch (e) { q = "" }
+                        }
                         focus = false
                         if (q) root.manualRequest(q)
+                    }
+                }
+
+                // 右键菜单（只认右键，左键仍归搜索框）
+                MouseArea {
+                    anchors.fill: parent
+                    acceptedButtons: Qt.RightButton
+                    onPressed: function (mouse) {
+                        searchField.forceActiveFocus()
+                        var p = mapToItem(null, mouse.x, mouse.y)
+                        root.showTextMenu(searchField, p.x, p.y)
+                    }
+                }
+
+                // ===== 地区选择入口（贴在搜索框右端内部，和框体同一圆角，无缝） =====
+                Item {
+                    id: regionEntry
+                    objectName: "regionEntry"
+                    width: 44
+                    height: parent.height
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+
+                    // 分隔线：悬停/展开时淡出，让位给高亮底
+                    Rectangle {
+                        width: 1
+                        height: 18
+                        anchors.left: parent.left
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: root.tDiv
+                        opacity: (regionHover.containsMouse || regionPicker.opened) ? 0 : 1
+                        Behavior on opacity { NumberAnimation { duration: 140 } }
+                    }
+
+                    Rectangle {
+                        anchors.fill: parent
+                        anchors.margins: 3
+                        radius: 16
+                        color: regionPicker.opened ? "#332F7CF6"
+                               : (regionHover.containsMouse ? root.tGlassH : "transparent")
+                        border.width: regionPicker.opened ? 1 : 0
+                        border.color: "#803B8DF7"
+                        Behavior on color { ColorAnimation { duration: 140 } }
+                    }
+
+                    Image {
+                        anchors.centerIn: parent
+                        source: "file:///" + res.replace(/\\/g, "/") + "/icons/svg/" + root.theme + "/region.svg"
+                        sourceSize: Qt.size(17, 17)
+                        opacity: regionPicker.opened ? 1.0 : 0.75
+                    }
+
+                    MouseArea {
+                        id: regionHover
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            var willOpen = !regionPicker.opened
+                            regionPicker.opened = willOpen
+                            if (willOpen) {
+                                searchField.focus = false
+                                suggestPanel.visible = false
+                            }
+                        }
                     }
                 }
             }
@@ -826,9 +1124,17 @@ Window {
                 anchors.right: searchBox.right
                 height: Math.min(suggestModel.count, 8) * 34 + 2
                 radius: 12
-                color: root.tOverlay
-                border.width: 1
-                border.color: root.tGlassB
+                color: "transparent"
+                clip: true
+
+                // 磨砂底：把下面的天气背景抓一块做模糊，再压一层 90% 底色，
+                // 候选文字和背后的卡片/背景不再互相干扰
+                FrostedPanel {
+                    anchors.fill: parent
+                    cornerRadius: 12
+                    tint: root.light ? "#F2F5FAFE" : "#F20B1224"
+                    borderColor: root.tGlassB
+                }
 
                 ListModel { id: suggestModel }
 
@@ -875,6 +1181,30 @@ Window {
                 }
             }
 
+            // ===== 地区选择面板（搜索框右端按钮）=====
+            // 国家 → 省/直辖市 → 市 → 区县；点区县直接搜索，只选到省/市时点「用这个搜索」
+            RegionPicker {
+                id: regionPicker
+                objectName: "regionPicker"
+                z: 90
+                anchors.top: searchBox.bottom
+                anchors.topMargin: 6
+                anchors.left: searchBox.left
+                width: Math.min(660, searchBox.width)
+                height: 404
+                theme: root.theme
+                lang: {
+                    try { return backend.currentLanguage() } catch (e) { return "zh-CN" }
+                }
+                onPicked: function(label, prov, city, area) {
+                    if (!prov) return
+                    searchField.text = label
+                    searchField.focus = false
+                    backend.requestRegion(prov, city, area)
+                }
+                onClosed: searchField.focus = false
+            }
+
             // 主题 / 设置 / 回到顶部 / 刷新 / 最小化 / 最大化 / 关闭（悬停显示说明气泡）
             Row {
                 anchors.right: parent.right
@@ -919,36 +1249,49 @@ Window {
                     theme: root.theme
                     active: root.loading
                     busy: root.loading
-                    onClicked: root.manualRequest(searchField.text.trim())
+                    onClicked: {
+                        // 手动刷新：从按钮中心扩散一波扫过整屏，边缘跑马灯同时亮起
+                        root.triggerRefreshGlow(refreshBtn)
+                        root.manualRequest(searchField.text.trim())
+                    }
 
-                    // 加载时的呼吸光圈：低频脉冲（每 2.4s 一次 0.9s 渐变），
-                    // 避免网络慢时持续满帧重绘。
+                    // 加载时的呼吸蓝光：内外两层，Sine 往返（1.5s 一吸一呼），
+                    // 刷新结束立刻停，不留残影。
                     Rectangle {
                         id: breathe
                         anchors.fill: parent
-                        anchors.margins: -4
-                        radius: 22
+                        anchors.margins: -5
+                        radius: 23
                         color: "transparent"
-                        border.width: 2
-                        border.color: "#7DD3FC"
+                        border.width: 1.6
+                        border.color: "#9BDCFF"
+                        antialiasing: true
                         opacity: 0
                         visible: root.loading
-                        Connections {
-                            target: root
-                            function onLoadingChanged() { if (!root.loading) breathe.opacity = 0 }
+                        SequentialAnimation on opacity {
+                            running: root.loading
+                            loops: Animation.Infinite
+                            NumberAnimation { from: 0.08; to: 0.62; duration: 1500; easing.type: Easing.InOutSine }
+                            NumberAnimation { from: 0.62; to: 0.08; duration: 1500; easing.type: Easing.InOutSine }
+                        }
+                        SequentialAnimation on scale {
+                            running: root.loading
+                            loops: Animation.Infinite
+                            NumberAnimation { from: 0.95; to: 1.10; duration: 1500; easing.type: Easing.InOutSine }
+                            NumberAnimation { from: 1.10; to: 0.95; duration: 1500; easing.type: Easing.InOutSine }
                         }
                     }
-                    SequentialAnimation {
-                        id: pulseAnim
-                        NumberAnimation { target: breathe; property: "opacity"; from: 0.12; to: 0.70; duration: 420; easing.type: Easing.InOutQuad }
-                        NumberAnimation { target: breathe; property: "opacity"; from: 0.70; to: 0.12; duration: 480; easing.type: Easing.InOutQuad }
-                    }
-                    Timer {
-                        interval: 2400
-                        repeat: true
-                        running: root.loading
-                        triggeredOnStart: true
-                        onTriggered: pulseAnim.restart()
+                    // 外层光晕：更宽更淡，让"呼吸"看起来像发光而不是描边
+                    Rectangle {
+                        anchors.fill: parent
+                        anchors.margins: -10
+                        radius: 28
+                        color: "transparent"
+                        border.width: 3.5
+                        border.color: "#42A6FF"
+                        antialiasing: true
+                        visible: root.loading
+                        opacity: breathe.opacity * 0.42
                     }
                 }
                 // 窗口控制：Apple 液态玻璃三段式胶囊。
@@ -969,15 +1312,13 @@ Window {
                         accentRGB: Qt.vector3d(0.90, 0.28, 0.30)
                     }
 
-                    // 胶囊内缘高光
-                    Rectangle {
+                    // 胶囊内缘高光（SDF 描边，和左侧圆按钮同一套，避免 1px 边框像素化）
+                    RingBorder {
                         anchors.fill: parent
-                        anchors.margins: 1
-                        radius: 16
-                        color: "transparent"
-                        border.width: 1
-                        border.color: root.light ? "#73FFFFFF" : "#26FFFFFF"
-                        opacity: 0.9
+                        radius: 17
+                        lineWidth: 1.3
+                        color: root.light ? "#8AFFFFFF" : "#40FFFFFF"
+                        strength: 0.95
                     }
                     // 分段细线
                     Rectangle { x: 36; y: 11; width: 1; height: 12; color: root.tDiv }
@@ -1031,6 +1372,9 @@ Window {
                 contentHeight: col.implicitHeight
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
+                // 滚动时立刻同步玻璃卡片的取景位置：靠定时器会慢半拍，
+                // 卡片顶边的文字就会被切出半截（顶部栏下面那条"重影"）
+                onContentYChanged: root.syncGlassNow()
                 flickDeceleration: 3600
                 maximumFlickVelocity: 7500
                 interactive: !root.glassEdit && !root.settingsOpen && !root.previewOpen
@@ -1065,7 +1409,10 @@ Window {
                             Item {
                                 id: heroRow
                                 width: parent.width
-                                height: Math.max(118, aiInline.implicitHeight)
+                                // 左侧（图标 118 + 城市行 + 76px 温度 + 描述行）实际比 118 高，
+                                // 写死 118 会让它垂直居中后上下各溢出十几个像素，
+                                // 下沿正好压到下面那条分隔线上 → 线穿字
+                                height: Math.max(118, heroLeft.height, aiInline.implicitHeight)
 
                                 Row {
                                     id: heroLeft
@@ -1085,17 +1432,21 @@ Window {
                                         Row {
                                             spacing: 8
                                             Text {
-                                                text: wd.location ? wd.location.name : "--"
+                                                // 地名跟着界面语言走：切英文/繁体时用拼音/繁体写
+                                                text: wd.location ? root.placeName(wd.location.name) : "--"
                                                 font.pixelSize: 22
                                                 font.weight: Font.DemiBold
                                                 color: root.tMain
                                             }
                                             Text {
                                                 text: (wd.location && (wd.location.admin || wd.location.country)) ?
-                                                      (wd.location.admin + " · " + wd.location.country) : ""
+                                                      root.placeName(wd.location.admin + " · " + wd.location.country) : ""
                                                 font.pixelSize: 13
                                                 color: root.tSub1
-                                                anchors.baseline: parent.baseline
+                                                // Row 没有 baseline，用等高的行框 + 底部对齐代替，
+                                                // 否则这两个字会被锚到卡片外面（顶部栏下面那条半截字）
+                                                height: 30
+                                                verticalAlignment: Text.AlignBottom
                                             }
                                             Text {
                                                 id: locSourceTag
@@ -1114,7 +1465,8 @@ Window {
                                                 visible: text !== ""
                                                 font.pixelSize: 11
                                                 color: root.tSub1
-                                                anchors.baseline: parent.baseline
+                                                height: 30
+                                                verticalAlignment: Text.AlignBottom
                                             }
                                         }
                                         Text {
@@ -1440,92 +1792,184 @@ Window {
                         }
                     }
 
-                    // ============ 指标磁贴 ============
-                    Flow {
-                        id: metricFlow
+                    // ============ 指标磁贴（点中就地放大成 48 小时横卡） ============
+                    Item {
+                        id: metricHost
+                        objectName: "metricHost"
                         width: parent.width
-                        spacing: 12
+                        // 高度固定为磁贴区总高：展开卡铺满整块指标区，下方卡片不位移
+                        height: metricFlow.height
+                        clip: true
 
-                        MetricTile {
-                            theme: root.theme
-                            width: (metricFlow.width - 36) / 4
-                            layoutKey: "m_thermo"
-                            iconKey: "thermo"
-                            label: tr("体感温度")
-                            value: (wd.current && wd.current.feels !== null) ? root.tempText(wd.current.feels) : "--"
+                        onWidthChanged: {
+                            if (expandCard && expandCard.open && !expandCard.seedMode)
+                                expandCard.gw = width
                         }
-                        MetricTile {
-                            theme: root.theme
-                            width: (metricFlow.width - 36) / 4
-                            layoutKey: "m_humidity"
-                            iconKey: "humidity"
-                            label: tr("湿度")
-                            value: (wd.current && wd.current.humidity !== null) ? wd.current.humidity + "%" : "--"
-                        }
-                        MetricTile {
-                            theme: root.theme
-                            width: (metricFlow.width - 36) / 4
-                            layoutKey: "m_pressure"
-                            iconKey: "pressure"
-                            label: tr("气压")
-                            value: (wd.current && wd.current.pressure !== null) ? wd.current.pressure : "--"
-                            sub: "hPa"
-                        }
-                        MetricTile {
-                            theme: root.theme
-                            width: (metricFlow.width - 36) / 4
-                            layoutKey: "m_visibility"
-                            iconKey: "visibility"
-                            label: tr("能见度")
-                            value: (wd.current && wd.current.visibility_km !== null) ? wd.current.visibility_km : "--"
-                            sub: "km"
-                        }
-                        MetricTile {
-                            theme: root.theme
-                            width: (metricFlow.width - 36) / 4
-                            layoutKey: "m_winddir"
-                            iconKey: "winddir"
-                            label: tr("风向 / 风力")
-                            value: (wd.current && wd.current.wind_kmh !== null) ? wd.current.wind_kmh + "km/h" : "--"
-                            sub: wd.current ? wd.current.wind_dir : ""
-                        }
-                        MetricTile {
-                            theme: root.theme
-                            width: (metricFlow.width - 36) / 4
-                            layoutKey: "m_gust"
-                            iconKey: "gust"
-                            label: tr("阵风")
-                            value: (wd.current && wd.current.wind_gust !== null) ? wd.current.wind_gust : "--"
-                            sub: "km/h"
-                        }
-                        MetricTile {
-                            theme: root.theme
-                            width: (metricFlow.width - 36) / 4
-                            layoutKey: "m_uv"
-                            iconKey: "uv"
-                            label: tr("紫外线")
-                            value: (wd.current && wd.current.uv !== null) ? wd.current.uv : "--"
-                            sub: (wd.current && wd.current.uv_info) ? wd.current.uv_info.label : ""
-                            valueColor: (wd.current && wd.current.uv_info) ? wd.current.uv_info.color : "#FFFFFF"
-                        }
-                        MetricTile {
-                            theme: root.theme
-                            width: (metricFlow.width - 36) / 4
-                            layoutKey: "m_precip"
-                            iconKey: "precip"
-                            label: tr("当前降水")
-                            value: (wd.current && wd.current.precip_mm !== null) ? wd.current.precip_mm : "--"
-                            sub: "mm"
-                        }
-                        // 月相磁贴（Apple 天气风格，独立组件）
-                        MoonPhaseCard {
-                            objectName: "moonCard"
-                            theme: root.theme
-                            wd: root.wd
+
+                        Flow {
+                            id: metricFlow
+                            objectName: "metricFlow"
                             width: parent.width
+                            spacing: 12
+                            // 展开时底层磁贴保持不动（被不透明展开卡盖住），不淡出到亮背景，避免“其他块变亮”
+                            opacity: 1
+                            enabled: root.expandKey === ""
+
+                            MetricTile {
+                                id: tileThermo
+                                objectName: "tileThermo"
+                                theme: root.theme
+                                width: (metricFlow.width - 36) / 4
+                                layoutKey: "m_thermo"
+                                iconKey: "thermo"
+                                label: tr("体感温度")
+                                value: (wd.current && wd.current.feels !== null) ? root.tempText(wd.current.feels) : "--"
+                                active: root.expandKey === "m_thermo"
+                                onClicked: root.expandMetric("m_thermo", tr("体感温度"), "°" + root.tempUnit,
+                                                             (wd.current && wd.current.feels !== null) ? root.fmtT(wd.current.feels) : "--",
+                                                             "", "thermo", tileThermo)
+                            }
+                            MetricTile {
+                                id: tileHumidity
+                                objectName: "tileHumidity"
+                                theme: root.theme
+                                width: (metricFlow.width - 36) / 4
+                                layoutKey: "m_humidity"
+                                iconKey: "humidity"
+                                label: tr("湿度")
+                                value: (wd.current && wd.current.humidity !== null) ? wd.current.humidity + "%" : "--"
+                                active: root.expandKey === "m_humidity"
+                                onClicked: root.expandMetric("m_humidity", tr("湿度"), "%",
+                                                             (wd.current && wd.current.humidity !== null) ? wd.current.humidity : "--",
+                                                             "", "humidity", tileHumidity)
+                            }
+                            MetricTile {
+                                id: tilePressure
+                                objectName: "tilePressure"
+                                theme: root.theme
+                                width: (metricFlow.width - 36) / 4
+                                layoutKey: "m_pressure"
+                                iconKey: "pressure"
+                                label: tr("气压")
+                                value: (wd.current && wd.current.pressure !== null) ? wd.current.pressure : "--"
+                                sub: "hPa"
+                                active: root.expandKey === "m_pressure"
+                                onClicked: root.expandMetric("m_pressure", tr("气压"), "hPa",
+                                                             (wd.current && wd.current.pressure !== null) ? wd.current.pressure : "--",
+                                                             "", "pressure", tilePressure)
+                            }
+                            MetricTile {
+                                id: tileVisibility
+                                objectName: "tileVisibility"
+                                theme: root.theme
+                                width: (metricFlow.width - 36) / 4
+                                layoutKey: "m_visibility"
+                                iconKey: "visibility"
+                                label: tr("能见度")
+                                value: (wd.current && wd.current.visibility_km !== null) ? wd.current.visibility_km : "--"
+                                sub: "km"
+                                active: root.expandKey === "m_visibility"
+                                onClicked: root.expandMetric("m_visibility", tr("能见度"), "km",
+                                                             (wd.current && wd.current.visibility_km !== null) ? wd.current.visibility_km : "--",
+                                                             "", "visibility", tileVisibility)
+                            }
+                            MetricTile {
+                                id: tileWind
+                                objectName: "tileWind"
+                                theme: root.theme
+                                width: (metricFlow.width - 36) / 4
+                                layoutKey: "m_winddir"
+                                iconKey: "winddir"
+                                label: tr("风向 / 风力")
+                                value: (wd.current && wd.current.wind_kmh !== null) ? wd.current.wind_kmh + "km/h" : "--"
+                                sub: wd.current ? wd.current.wind_dir : ""
+                                active: root.expandKey === "m_winddir"
+                                onClicked: root.expandMetric("m_winddir", tr("风速"), "km/h",
+                                                             (wd.current && wd.current.wind_kmh !== null) ? wd.current.wind_kmh : "--",
+                                                             wd.current ? wd.current.wind_dir : "", "winddir", tileWind)
+                            }
+                            MetricTile {
+                                id: tileGust
+                                objectName: "tileGust"
+                                theme: root.theme
+                                width: (metricFlow.width - 36) / 4
+                                layoutKey: "m_gust"
+                                iconKey: "gust"
+                                label: tr("阵风")
+                                value: (wd.current && wd.current.wind_gust !== null) ? wd.current.wind_gust : "--"
+                                sub: "km/h"
+                                active: root.expandKey === "m_gust"
+                                onClicked: root.expandMetric("m_gust", tr("阵风"), "km/h",
+                                                             (wd.current && wd.current.wind_gust !== null) ? wd.current.wind_gust : "--",
+                                                             "", "gust", tileGust)
+                            }
+                            MetricTile {
+                                id: tileUv
+                                objectName: "tileUv"
+                                theme: root.theme
+                                width: (metricFlow.width - 36) / 4
+                                layoutKey: "m_uv"
+                                iconKey: "uv"
+                                label: tr("紫外线")
+                                value: (wd.current && wd.current.uv !== null) ? wd.current.uv : "--"
+                                sub: (wd.current && wd.current.uv_info) ? wd.current.uv_info.label : ""
+                                valueColor: (wd.current && wd.current.uv_info) ? wd.current.uv_info.color : "#FFFFFF"
+                                active: root.expandKey === "m_uv"
+                                onClicked: root.expandMetric("m_uv", tr("紫外线指数"), "",
+                                                             (wd.current && wd.current.uv !== null) ? wd.current.uv : "--",
+                                                             (wd.current && wd.current.uv_info) ? wd.current.uv_info.label : "",
+                                                             "uv", tileUv)
+                            }
+                            MetricTile {
+                                id: tilePrecip
+                                objectName: "tilePrecip"
+                                theme: root.theme
+                                width: (metricFlow.width - 36) / 4
+                                layoutKey: "m_precip"
+                                iconKey: "precip"
+                                label: tr("当前降水")
+                                value: (wd.current && wd.current.precip_mm !== null) ? wd.current.precip_mm : "--"
+                                sub: "mm"
+                                active: root.expandKey === "m_precip"
+                                onClicked: root.expandMetric("m_precip", tr("降水量"), "mm",
+                                                             (wd.current && wd.current.precip_mm !== null) ? wd.current.precip_mm : "--",
+                                                             "", "precip", tilePrecip)
+                            }
+                            // 月相磁贴（Apple 天气风格，独立组件）
+                            MoonPhaseCard {
+                                id: moonCard
+                                objectName: "moonCard"
+                                theme: root.theme
+                                wd: root.wd
+                                width: parent.width
+                                active: root.expandKey === "m_moon"
+                                onClicked: root.expandMetric("m_moon", tr("月相 · 月亮高度角"), "",
+                                                             moonCard.info.name,
+                                                             tr("照射 ") + moonCard.info.illum + "% · " + tr("月出 ") + moonCard.info.rise,
+                                                             "moon", moonCard)
+                            }
+                        }
+
+                        // 被点磁贴原地放大成整行横卡，只给未来 48 小时
+                        MetricExpand {
+                            id: expandCard
+                            objectName: "metricExpand"
+                            theme: root.theme
+                            open: false
+                            title: root.expandTitle
+                            unit: root.expandUnit
+                            value: root.expandValue
+                            sub: root.expandSub
+                            iconKey: root.expandIcon
+                            mode: root.expandKey === "m_moon" ? "moon" : "metric"
+                            series: root.buildSeries(root.expandKey)
+                            onCloseRequested: root.closeExpand()
+                            onClosed: {
+                                root.expandKey = ""
+                                root.expandClosing = false
+                            }
                         }
                     }
-
                     // ============ 空气质量 ============
                     GlassCard {
                         theme: root.theme
@@ -1751,6 +2195,96 @@ Window {
             }
         }
 
+        // ================= 右侧滚动条 =================
+        // 只在内容超出时出现；可拖动、可点轨道跳转，静止时半透明不抢视线
+        Item {
+            id: pageScrollBar
+            // 位置用显式坐标绑定：锚到兄弟 item 的边一旦不可解析，锚点会被静默丢弃、
+            // 高度变 0，整条滚动条就"消失"（不报错，极难查）。
+            x: contentArea.x + contentArea.width - width - 6
+            y: contentArea.y + 2
+            height: contentArea.height - 4
+            width: 10
+            z: 6
+            enabled: !root.settingsOpen && !root.previewOpen
+            // 内容没超出时不占位（比如窗口拉得很高的场景）
+            visible: content.contentHeight > content.height + 2
+            // MouseArea 只有 containsMouse，没有 hovered；写错会让绑定整体失效
+            opacity: (sbDrag.pressed || sbHover.containsMouse) ? 1.0 : 0.55
+            Behavior on opacity { NumberAnimation { duration: 150 } }
+
+            readonly property real ratio: content.contentHeight > 0
+                                           ? Math.min(1, content.height / content.contentHeight) : 1
+            readonly property real thumbH: Math.max(44, height * ratio)
+            readonly property real travel: Math.max(1, height - thumbH)
+            readonly property real scrollMax: Math.max(1, content.contentHeight - content.height)
+            readonly property real thumbY: Math.max(0, Math.min(travel,
+                                            travel * (content.contentY / scrollMax)))
+
+            Rectangle {
+                id: sbTrack
+                anchors.fill: parent
+                radius: 5
+                color: root.light ? "#121C2B4A" : "#1AFFFFFF"
+                // 注意：这里不要再乘 pageScrollBar.opacity，否则等于淡两次（0.55×0.55=0.30），
+                // 滑块会淡到几乎看不见——这是上一版"看起来没渲染"的一部分原因
+            }
+
+            Rectangle {
+                id: sbThumb
+                width: 4
+                x: (parent.width - width) / 2
+                height: pageScrollBar.thumbH
+                y: pageScrollBar.thumbY
+                radius: 2
+                color: root.light ? "#591C2B4A" : "#73FFFFFF"
+                Behavior on opacity { NumberAnimation { duration: 150 } }
+
+                // 悬停/拖动时加亮，给一点“摸得到”的反馈
+                Rectangle {
+                    anchors.fill: parent
+                    radius: parent.radius
+                    color: root.light ? "#8C1C2B4A" : "#B3FFFFFF"
+                    opacity: (sbHover.containsMouse || sbDrag.pressed) ? 1.0 : 0.0
+                    Behavior on opacity { NumberAnimation { duration: 130 } }
+                }
+            }
+
+            MouseArea {
+                id: sbHover
+                anchors.fill: parent
+                hoverEnabled: true
+                acceptedButtons: Qt.NoButton
+            }
+
+            MouseArea {
+                id: sbDrag
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                property real pressY: 0
+                property real pressContent: 0
+                onPressed: function (mouse) {
+                    pressY = mouse.y
+                    pressContent = content.contentY
+                    // 点在轨道空白处：直接把滑块中心挪到点击位置
+                    if (mouse.y < pageScrollBar.thumbY || mouse.y > pageScrollBar.thumbY + sbThumb.height) {
+                        var target = (mouse.y - sbThumb.height / 2) / pageScrollBar.travel
+                        content.contentY = Math.max(0, Math.min(pageScrollBar.scrollMax,
+                                                                 target * pageScrollBar.scrollMax))
+                        pressY = mouse.y
+                        pressContent = content.contentY
+                    }
+                }
+                onPositionChanged: function (mouse) {
+                    if (!pressed) return
+                    var k = pageScrollBar.scrollMax / pageScrollBar.travel
+                    content.contentY = Math.max(0, Math.min(pageScrollBar.scrollMax,
+                                                             pressContent + (mouse.y - pressY) * k))
+                }
+            }
+        }
+
         // ================= 数据源底栏 =================
         Rectangle {
             id: sourceBar
@@ -1938,158 +2472,6 @@ Window {
             }
         }
 
-        // ================= 边缘缩放手柄（无边框窗口自绘缩放） =================
-        // 左缘
-        MouseArea {
-            visible: !root.maximized
-            x: 0; y: 8
-            width: 8
-            height: parent.height - 16
-            cursorShape: Qt.SizeHorCursor
-            property real sx: 0
-            property real ox: 0
-            property real ow: 0
-            onPressed: { sx = mouse.x; ox = root.x; ow = root.width }
-            onPositionChanged: if (pressed) {
-                var dx = mouse.x - sx
-                var nw = ow - dx
-                if (nw >= root.minimumWidth) { root.x = ox + dx; root.width = nw }
-            }
-        }
-        // 右缘
-        MouseArea {
-            visible: !root.maximized
-            x: parent.width - 8; y: 8
-            width: 8
-            height: parent.height - 16
-            cursorShape: Qt.SizeHorCursor
-            property real sx: 0
-            property real ow: 0
-            onPressed: { sx = mouse.x; ow = root.width }
-            onPositionChanged: if (pressed) {
-                var dx = mouse.x - sx
-                var nw = ow + dx
-                if (nw >= root.minimumWidth) root.width = nw
-            }
-        }
-        // 上缘
-        MouseArea {
-            visible: !root.maximized
-            x: 8; y: 0
-            width: parent.width - 16
-            height: 8
-            cursorShape: Qt.SizeVerCursor
-            property real sy: 0
-            property real oy: 0
-            property real oh: 0
-            onPressed: { sy = mouse.y; oy = root.y; oh = root.height }
-            onPositionChanged: if (pressed) {
-                var dy = mouse.y - sy
-                var nh = oh - dy
-                if (nh >= root.minimumHeight) { root.y = oy + dy; root.height = nh }
-            }
-        }
-        // 下缘
-        MouseArea {
-            visible: !root.maximized
-            x: 8; y: parent.height - 8
-            width: parent.width - 16
-            height: 8
-            cursorShape: Qt.SizeVerCursor
-            property real sy: 0
-            property real oh: 0
-            onPressed: { sy = mouse.y; oh = root.height }
-            onPositionChanged: if (pressed) {
-                var dy = mouse.y - sy
-                var nh = oh + dy
-                if (nh >= root.minimumHeight) root.height = nh
-            }
-        }
-        // 左上角
-        MouseArea {
-            visible: !root.maximized
-            x: 0; y: 0
-            width: 16; height: 16
-            cursorShape: Qt.SizeFDiagCursor
-            property real sx: 0
-            property real sy: 0
-            property real ox: 0
-            property real ow: 0
-            property real oy: 0
-            property real oh: 0
-            onPressed: { sx = mouse.x; sy = mouse.y; ox = root.x; oy = root.y; ow = root.width; oh = root.height }
-            onPositionChanged: if (pressed) {
-                var dx = mouse.x - sx
-                var dy = mouse.y - sy
-                var nw = ow - dx
-                var nh = oh - dy
-                if (nw >= root.minimumWidth) { root.x = ox + dx; root.width = nw }
-                if (nh >= root.minimumHeight) { root.y = oy + dy; root.height = nh }
-            }
-        }
-        // 右上角
-        MouseArea {
-            visible: !root.maximized
-            x: parent.width - 16; y: 0
-            width: 16; height: 16
-            cursorShape: Qt.SizeBDiagCursor
-            property real sx: 0
-            property real sy: 0
-            property real ow: 0
-            property real oy: 0
-            property real oh: 0
-            onPressed: { sx = mouse.x; sy = mouse.y; ow = root.width; oy = root.y; oh = root.height }
-            onPositionChanged: if (pressed) {
-                var dx = mouse.x - sx
-                var dy = mouse.y - sy
-                var nw = ow + dx
-                var nh = oh - dy
-                if (nw >= root.minimumWidth) root.width = nw
-                if (nh >= root.minimumHeight) { root.y = oy + dy; root.height = nh }
-            }
-        }
-        // 左下角
-        MouseArea {
-            visible: !root.maximized
-            x: 0; y: parent.height - 16
-            width: 16; height: 16
-            cursorShape: Qt.SizeBDiagCursor
-            property real sx: 0
-            property real sy: 0
-            property real ox: 0
-            property real ow: 0
-            property real oh: 0
-            onPressed: { sx = mouse.x; sy = mouse.y; ox = root.x; ow = root.width; oh = root.height }
-            onPositionChanged: if (pressed) {
-                var dx = mouse.x - sx
-                var dy = mouse.y - sy
-                var nw = ow - dx
-                var nh = oh + dy
-                if (nw >= root.minimumWidth) { root.x = ox + dx; root.width = nw }
-                if (nh >= root.minimumHeight) root.height = nh
-            }
-        }
-        // 右下角
-        MouseArea {
-            visible: !root.maximized
-            x: parent.width - 16; y: parent.height - 16
-            width: 16; height: 16
-            cursorShape: Qt.SizeFDiagCursor
-            property real sx: 0
-            property real sy: 0
-            property real ow: 0
-            property real oh: 0
-            onPressed: { sx = mouse.x; sy = mouse.y; ow = root.width; oh = root.height }
-            onPositionChanged: if (pressed) {
-                var dx = mouse.x - sx
-                var dy = mouse.y - sy
-                var nw = ow + dx
-                var nh = oh + dy
-                if (nw >= root.minimumWidth) root.width = nw
-                if (nh >= root.minimumHeight) root.height = nh
-            }
-        }
-
         // ===== 雨滴动效：雨天雨滴落在玻璃上缓缓滑落（全窗口最顶层，点击穿透） =====
         RainDrops {
             anchors.fill: parent
@@ -2192,6 +2574,22 @@ Window {
                 }
             }
         }
+    }
+
+    // ================= 窗口缩放手柄（根层最上方，不被圆角裁剪/顶栏/滚动条遮挡） =================
+    Item {
+        id: resizeLayer
+        objectName: "resizeLayer"
+        anchors.fill: parent
+        z: 5000
+        ResizeHandle { objectName: "resizeLeft"; win: root; edges: Qt.LeftEdge }
+        ResizeHandle { objectName: "resizeRight"; win: root; edges: Qt.RightEdge }
+        ResizeHandle { objectName: "resizeTop"; win: root; edges: Qt.TopEdge }
+        ResizeHandle { objectName: "resizeBottom"; win: root; edges: Qt.BottomEdge }
+        ResizeHandle { objectName: "resizeTopLeft"; win: root; edges: Qt.LeftEdge | Qt.TopEdge }
+        ResizeHandle { objectName: "resizeTopRight"; win: root; edges: Qt.RightEdge | Qt.TopEdge }
+        ResizeHandle { objectName: "resizeBottomLeft"; win: root; edges: Qt.LeftEdge | Qt.BottomEdge }
+        ResizeHandle { objectName: "resizeBottomRight"; win: root; edges: Qt.RightEdge | Qt.BottomEdge }
     }
 
     // ================= 太阳高度角与滚动控制 =================
@@ -2363,6 +2761,14 @@ Window {
             settingsPanel.aiTestOk = ok
             settingsPanel.aiTestMsg = msg
         }
+        function onFeedbackBusyChanged(v) { root.fbBusy = v }
+        function onFeedbackFinished(ok, msg) {
+            root.fbBusy = false
+            root.fbOk = ok
+            root.fbMsg = msg
+            if (ok) root.showToast(tr("反馈已发送"), "#D910B981", 3200)
+            else root.showToast(tr("反馈发送失败") + "：" + msg, "#D9DC3C3C", 4200)
+        }
         function onDataLoaded(d) {
             root.hasData = true
             root.wd = d
@@ -2403,6 +2809,14 @@ Window {
         // 等首帧渲染完再请求；有缓存时 200ms 内即可上屏，后台再拉新数据
         startupTimer.start()
         root.refreshAiStatus()
+        // 桌面小组件：无 owner 顶层窗，不随主窗最小化/收托盘一起隐藏
+        if (root.widgetWin === null) {
+            root.widgetWin = widgetComp.createObject(null)
+            try { backend.widgetAttach(root.widgetWin) } catch (e) {}
+        }
+        // 托盘右键菜单窗（同样独立创建，主窗隐藏时也能弹）
+        if (root.trayMenuWin === null)
+            root.trayMenuWin = trayMenuComp.createObject(null)
     }
 
     // 整窗抓图（含设置/预览等浮层），用于验证第二层界面
@@ -2481,6 +2895,7 @@ Window {
         property int timeoutSec: 20
         property string tempUnit: "C"
         property string animLevel: "full"
+        property bool bgMotionDraft: true
         property string backupSource: "auto"
         property real hoverBrightness: 1.0
         property real glassRefractionDraft: 20.0
@@ -2489,6 +2904,9 @@ Window {
         property bool glassFloatDraft: true
         property bool mouseFollowDraft: true
         property string languageDraft: "zh-CN"
+        // 桌面小组件 / 关闭行为草稿
+        property bool widgetEnabledDraft: false
+        property string closeActionDraft: "tray"
 
         // AI 草稿：API Key 单独存放，保存后立即清空，绝不回填明文
         property bool aiEnabledDraft: true
@@ -2509,6 +2927,7 @@ Window {
         readonly property var navItems: [
             { key: "general", label: "通用" },
             { key: "data", label: "数据与更新" },
+            { key: "widget", label: "桌面小组件" },
             { key: "anim", label: "动画效果" },
             { key: "ai", label: "设置 AI" },
             { key: "about", label: "关于" }
@@ -2541,6 +2960,7 @@ Window {
                 timeoutSec = s.timeout_sec || 20
                 tempUnit = s.temp_unit || "C"
                 animLevel = s.anim_level || "full"
+                bgMotionDraft = s.bg_motion !== false
                 backupSource = s.backup_source || "auto"
                 hoverBrightness = (typeof s.hover_brightness === "number") ? s.hover_brightness : 1.0
                 glassRefractionDraft = (typeof s.glass_refraction === "number") ? s.glass_refraction : 20.0
@@ -2549,6 +2969,9 @@ Window {
                 glassFloatDraft = s.glass_float !== false
                 mouseFollowDraft = s.mouse_follow !== false
                 languageDraft = s.language || "zh-CN"
+                widgetEnabledDraft = s.widget_enabled === true
+                // 设置页只有两个选项；首次未选择（ask）时默认显示“收到托盘”
+                closeActionDraft = (s.close_action === "quit") ? "quit" : "tray"
                 aiEnabledDraft = s.ai_enabled !== false
                 aiBaseDraft = s.ai_base_url || "https://open.bigmodel.cn/api/paas/v4"
                 aiPortDraft = s.ai_port || 443
@@ -2570,6 +2993,11 @@ Window {
             }
             // 打开面板时让实际折射与已保存值一致（上次预览未保存时会被恢复）
             root.glassRefraction = glassRefractionDraft
+            // 反馈通道是否已启用（只问布尔，不回传 key）
+            root.fbReady = backend.feedbackReady()
+            root.fbMsg = ""
+            root.fbOk = false
+            root.fbBusy = false
             settingsFlick.contentY = 0
             // Slider 被拖动后会断开 value 绑定，这里显式同步，避免二次打开显示旧值
             brightnessSlider.value = hoverBrightness
@@ -2606,6 +3034,7 @@ Window {
                 timeout_sec: timeoutSec,
                 temp_unit: tempUnit,
                 anim_level: animLevel,
+                bg_motion: bgMotionDraft,
                 backup_source: backupSource,
                 hover_brightness: hoverBrightness,
                 glass_refraction: glassRefractionDraft,
@@ -2632,6 +3061,7 @@ Window {
             // 保存成功后才把草稿应用到主界面
             root.tempUnit = tempUnit
             root.animLevel = animLevel
+            root.bgMotion = bgMotionDraft
             root.hoverBrightness = hoverBrightness
             root.glassRefraction = glassRefractionDraft
             savedRefraction = glassRefractionDraft
@@ -2639,6 +3069,13 @@ Window {
             root.mouseFollow = mouseFollowDraft
             root.theme = themeDraft
             if (themeDraft === "dark") root.refreshSky()
+            // 小组件开关与关闭行为：独立存盘，立即生效
+            try {
+                backend.setWidgetEnabled(widgetEnabledDraft)
+                root.widgetEnabled = widgetEnabledDraft
+                backend.setCloseAction(closeActionDraft)
+                root.closeAction = closeActionDraft
+            } catch (e) {}
             // 密钥只在保存瞬间交给后端：成功即清空草稿，界面永远不保留明文
             if (aiKeyDraft.trim() !== "") aiHasKey = true
             if (aiClearKey) aiHasKey = false
@@ -2924,6 +3361,7 @@ Window {
                         contentWidth: width
                         contentHeight: (settingsPanel.page === "general" ? generalBody.height
                                        : settingsPanel.page === "data" ? dataBody.height
+                                       : settingsPanel.page === "widget" ? widgetBody.height
                                        : settingsPanel.page === "anim" ? animBody.height
                                        : settingsPanel.page === "ai" ? aiSettingsBody.height
                                        : aboutBody.height) + 36
@@ -3288,6 +3726,234 @@ Window {
                                 }
                             }
 
+                            // 多源时效差异说明
+                            Column {
+                                width: parent.width
+                                spacing: 6
+                                Text {
+                                    text: tr("预报天数与数据源")
+                                    font.pixelSize: 12
+                                    font.weight: Font.DemiBold
+                                    color: root.tMain
+                                }
+                                Text {
+                                    width: parent.width
+                                    text: tr("15 天预报由 Open-Meteo、ECMWF、wttr.in、和风四路加权平均。其中 wttr.in 只提供前 3 天、和风只提供前 7 天，Open-Meteo 与 ECMWF 覆盖全部 16 天。因此第 8 天往后参与加权的源更少，数值会比前几天更“整齐”，参考价值也相应下降。")
+                                    font.pixelSize: 11
+                                    lineHeight: 1.35
+                                    color: root.tSub3
+                                    wrapMode: Text.WordWrap
+                                }
+                            }
+
+                            Item { width: 1; height: 6 }
+                        }
+
+                        // ---------- 桌面小组件 ----------
+                        Column {
+                            id: widgetBody
+                            visible: settingsPanel.page === "widget"
+                            x: 24
+                            y: 16
+                            width: settingsFlick.width - 48
+                            spacing: 16
+
+                            Item {
+                                width: parent.width
+                                height: 30
+                                Text {
+                                    anchors.left: parent.left
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: tr("桌面小组件")
+                                    font.pixelSize: 22
+                                    font.weight: Font.DemiBold
+                                    color: root.tMain
+                                }
+                            }
+
+                            Text {
+                                width: parent.width
+                                text: tr("贴在屏幕右上角的小窗，只占一小块桌面，不挡正常工作。")
+                                font.pixelSize: 12
+                                color: root.tSub2
+                                wrapMode: Text.WordWrap
+                            }
+
+                            // 开关
+                            Rectangle {
+                                width: parent.width
+                                height: 62
+                                radius: 16
+                                color: root.tGlass
+                                border.width: 1
+                                border.color: root.tChromeBd
+                                Rectangle {
+                                    anchors.fill: parent; anchors.margins: 1; radius: 15
+                                    color: "transparent"; border.width: 1
+                                    border.color: root.light ? "#70FFFFFF" : "#24FFFFFF"
+                                }
+                                Column {
+                                    anchors.left: parent.left
+                                    anchors.leftMargin: 14
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    spacing: 3
+                                    Text {
+                                        text: tr("在桌面显示小组件")
+                                        font.pixelSize: 13
+                                        color: root.tMain
+                                    }
+                                    Text {
+                                        text: tr("关掉后小组件立即隐藏，重启也不会出现")
+                                        font.pixelSize: 11
+                                        color: root.tSub4
+                                    }
+                                }
+                                Rectangle {
+                                    anchors.right: parent.right
+                                    anchors.rightMargin: 12
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 46; height: 26; radius: 13
+                                    color: settingsPanel.widgetEnabledDraft ? "#CC3B82F6" : (root.light ? "#9AA7B8" : "#9955637E")
+                                    border.width: 1
+                                    border.color: settingsPanel.widgetEnabledDraft ? "#B37DD3FC" : root.tChromeBdH
+                                    Behavior on color { ColorAnimation { duration: 180 } }
+                                    Rectangle {
+                                        anchors.fill: parent; anchors.margins: 1; radius: 12
+                                        color: "transparent"; border.width: 1; border.color: "#40FFFFFF"
+                                    }
+                                    Rectangle {
+                                        width: 20; height: 20; radius: 10
+                                        x: settingsPanel.widgetEnabledDraft ? 23 : 3
+                                        y: 3
+                                        color: "#F5FAFF"
+                                        border.width: 1
+                                        border.color: "#FFFFFF"
+                                        Behavior on x { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            settingsPanel.widgetEnabledDraft = !settingsPanel.widgetEnabledDraft
+                                            settingsPanel.markDirty()
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 交互说明
+                            Rectangle {
+                                width: parent.width
+                                height: 152
+                                radius: 16
+                                color: root.tGlass
+                                border.width: 1
+                                border.color: root.tChromeBd
+                                Column {
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
+                                    anchors.margins: 14
+                                    spacing: 7
+                                    Text {
+                                        text: tr("交互方式")
+                                        font.pixelSize: 12
+                                        font.weight: Font.DemiBold
+                                        color: root.tMain
+                                    }
+                                    Text {
+                                        width: parent.width
+                                        text: tr("· 鼠标停在上面：展开成完整卡片，显示当前温度、体感、今日高低温、湿度、风速与降水概率\n· 鼠标移开：自动收起成小胶囊，不占地方\n· 单击：打开天气主界面（只在“关闭后收到托盘”时可用）\n· 位置：默认贴屏幕右上角，展开时跟随鼠标浮起一层光晕")
+                                        font.pixelSize: 11
+                                        lineHeight: 1.4
+                                        color: root.tSub3
+                                        wrapMode: Text.WordWrap
+                                    }
+                                }
+                            }
+
+                            // 关闭按钮行为
+                            Column {
+                                width: parent.width
+                                spacing: 8
+                                Text {
+                                    text: tr("点击右上角关闭时")
+                                    font.pixelSize: 12
+                                    color: root.tSub1
+                                }
+                                Row {
+                                    spacing: 8
+                                    Repeater {
+                                        model: [["tray", "收到托盘"], ["quit", "完全退出"]]
+                                        delegate: Rectangle {
+                                            property bool active: settingsPanel.closeActionDraft === modelData[0]
+                                            property bool hov: closeOptArea.containsMouse
+                                            width: 126; height: 34; radius: 17
+                                            color: active ? "#0EA5E9" : (hov ? root.tGlassH : root.tGlass)
+                                            border.width: 1
+                                            border.color: active ? "#7DD3FC" : root.tChromeBd
+                                            Behavior on color { ColorAnimation { duration: 160 } }
+                                            Rectangle {
+                                                anchors.fill: parent; anchors.margins: 1; radius: 16
+                                                color: "transparent"; border.width: 1
+                                                border.color: active ? "#80FFFFFF" : (root.light ? "#70FFFFFF" : "#24FFFFFF")
+                                            }
+                                            Text {
+                                                anchors.centerIn: parent
+                                                text: tr(modelData[1])
+                                                font.pixelSize: 12
+                                                color: active ? "#FFFFFF" : root.tMain
+                                            }
+                                            MouseArea {
+                                                id: closeOptArea
+                                                anchors.fill: parent
+                                                cursorShape: Qt.PointingHandCursor
+                                                hoverEnabled: true
+                                                onClicked: {
+                                                    settingsPanel.closeActionDraft = modelData[0]
+                                                    settingsPanel.markDirty()
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                Text {
+                                    width: parent.width
+                                    text: tr("第一次点关闭会询问一次，之后按这里的选择直接执行，不再弹窗。选“收到托盘”时，托盘图标和桌面小组件都能唤回主界面；想彻底退出，随时点下面的按钮。")
+                                    font.pixelSize: 11
+                                    lineHeight: 1.35
+                                    color: root.tSub4
+                                    wrapMode: Text.WordWrap
+                                }
+                            }
+
+                            // 立即退出
+                            Rectangle {
+                                width: 148
+                                height: 36
+                                radius: 18
+                                color: quitNowArea.containsMouse ? (root.light ? "#1AEF4444" : "#33EF4444")
+                                                                 : (root.light ? "#0FEF4444" : "#26EF4444")
+                                border.width: 1
+                                border.color: "#66EF4444"
+                                Behavior on color { ColorAnimation { duration: 140 } }
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: tr("立即退出应用")
+                                    font.pixelSize: 12
+                                    color: "#EF4444"
+                                }
+                                MouseArea {
+                                    id: quitNowArea
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        try { backend.quitApp() } catch (e) { Qt.quit() }
+                                    }
+                                }
+                            }
+
                             Item { width: 1; height: 6 }
                         }
 
@@ -3336,7 +4002,7 @@ Window {
                                 color: root.light ? "#8CDCEBFF" : "#663B82F6"
                                 border.width: 1
                                 border.color: root.light ? "#6A1E6FD9" : "#7DD3FC"
-                                height: glassInfo.height + 20
+                                height: glassInfo.height + 36
                                 Rectangle {
                                     anchors.fill: parent
                                     anchors.margins: 1
@@ -3347,9 +4013,12 @@ Window {
                                 }
                                 Column {
                                     id: glassInfo
+                                    objectName: "glassInfo"
                                     anchors.left: parent.left
                                     anchors.right: parent.right
-                                    anchors.margins: 10
+                                    anchors.top: parent.top
+                                    anchors.topMargin: 18
+                                    anchors.margins: 18
                                     spacing: 5
                                     Text { text: tr("液态玻璃设计"); font.pixelSize: 13; font.weight: Font.DemiBold; color: root.tMain }
                                     Text {
@@ -3665,8 +4334,62 @@ Window {
                                 }
                             }
 
-                            // 整体动画强度
+                            // 背景动效：静态 / 动态（动态背景已下线，入口先隐藏，代码保留可复原）
                             Column {
+                                visible: false
+                                spacing: 8
+                                Text { text: tr("背景动效"); font.pixelSize: 12; color: root.tSub1 }
+                                Row {
+                                    spacing: 8
+                                    Repeater {
+                                        model: [true, false]
+                                        delegate: Rectangle {
+                                            property bool active: settingsPanel.bgMotionDraft === modelData
+                                            property bool hov: bgArea.containsMouse
+                                            width: 100; height: 34; radius: 17
+                                            color: active ? "#CC2F7CF6" : (hov ? root.tGlassH : root.tGlass)
+                                            border.width: 1
+                                            border.color: active ? "#93C5FD" : root.tChromeBdH
+                                            scale: hov ? 1.03 : 1.0
+                                            Behavior on color { ColorAnimation { duration: 160 } }
+                                            Behavior on scale { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                                            Rectangle {
+                                                anchors.fill: parent; anchors.margins: 1; radius: 16
+                                                color: "transparent"; border.width: 1
+                                                border.color: active ? "#80FFFFFF" : (root.light ? "#70FFFFFF" : "#24FFFFFF")
+                                            }
+                                            Text {
+                                                anchors.centerIn: parent
+                                                text: modelData ? tr("动态") : tr("静态")
+                                                font.pixelSize: 12
+                                                color: active ? "#FFFFFF" : root.tMain
+                                            }
+                                            MouseArea {
+                                                id: bgArea
+                                                anchors.fill: parent
+                                                cursorShape: Qt.PointingHandCursor
+                                                hoverEnabled: true
+                                                onClicked: {
+                                                    settingsPanel.bgMotionDraft = modelData
+                                                    settingsPanel.markDirty()
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                Text {
+                                    text: tr("动态：云层、阳光/月光、雨丝、雪花与雾带按当前天气独立飘动，玻璃按 8fps 跟着补抓；静态：画面完全静止，最省电。")
+                                    width: parent.width
+                                    wrapMode: Text.WordWrap
+                                    lineHeight: 1.35
+                                    font.pixelSize: 11
+                                    color: root.tSub3
+                                }
+                            }
+
+                            // 整体动画强度（动态背景已下线，入口先隐藏，代码保留可复原）
+                            Column {
+                                visible: false
                                 spacing: 8
                                 Text { text: tr("整体动画强度"); font.pixelSize: 12; color: root.tSub1 }
                                 Row {
@@ -3751,7 +4474,7 @@ Window {
 
                             Rectangle {
                                 width: parent.width
-                                height: aiIntro.height + 20
+                                height: aiIntro.height + 36
                                 radius: 16
                                 color: root.light ? "#8CDCEBFF" : "#663B82F6"
                                 border.width: 1
@@ -3763,9 +4486,12 @@ Window {
                                 }
                                 Column {
                                     id: aiIntro
+                                    objectName: "aiIntro"
                                     anchors.left: parent.left
                                     anchors.right: parent.right
-                                    anchors.margins: 10
+                                    anchors.top: parent.top
+                                    anchors.topMargin: 18
+                                    anchors.margins: 18
                                     spacing: 5
                                     Text { text: tr("AI 天气建议"); font.pixelSize: 13; font.weight: Font.DemiBold; color: root.tMain }
                                     Text {
@@ -4125,12 +4851,15 @@ Window {
                                 color: root.light ? "#3DFFFFFF" : "#14FFFFFF"
                                 border.width: 1
                                 border.color: root.tChromeBd
-                                height: aboutText.height + 28
+                                height: aboutText.height + 32
                                 Column {
                                     id: aboutText
+                                    objectName: "aboutText"
                                     anchors.left: parent.left
                                     anchors.right: parent.right
-                                    anchors.margins: 14
+                                    anchors.top: parent.top
+                                    anchors.topMargin: 16
+                                    anchors.margins: 16
                                     spacing: 10
                                     Text {
                                         text: tr("软件介绍")
@@ -4176,6 +4905,178 @@ Window {
                                 }
                             }
 
+                            // ---------- 反馈 ----------
+                            Rectangle {
+                                width: parent.width
+                                radius: 16
+                                color: root.light ? "#3DFFFFFF" : "#14FFFFFF"
+                                border.width: 1
+                                border.color: root.tChromeBd
+                                height: fbCol.implicitHeight + 32
+
+                                Column {
+                                    id: fbCol
+                                    objectName: "fbCol"
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
+                                    anchors.topMargin: 16
+                                    anchors.margins: 16
+                                    spacing: 10
+
+                                    Text {
+                                        text: tr("反馈")
+                                        font.pixelSize: 13
+                                        font.weight: Font.DemiBold
+                                        color: root.tMain
+                                    }
+
+                                    Text {
+                                        width: parent.width
+                                        text: tr("遇到的问题、想要的功能，都可以写在这里，发送后直达开发者邮箱。")
+                                        wrapMode: Text.WordWrap
+                                        font.pixelSize: 11
+                                        color: root.tSub3
+                                    }
+
+                                    Rectangle {
+                                        width: parent.width
+                                        height: 96
+                                        radius: 12
+                                        color: root.light ? "#40FFFFFF" : "#16FFFFFF"
+                                        border.width: 1
+                                        border.color: fbInput.activeFocus
+                                                      ? (root.light ? "#B31E6FD9" : "#B37DD3FC")
+                                                      : (root.light ? "#4D1C2B4A" : "#2EFFFFFF")
+                                        Behavior on border.color { ColorAnimation { duration: 140 } }
+
+                                        TextEdit {
+                                            id: fbInput
+                                            anchors.fill: parent
+                                            anchors.margins: 11
+                                            color: root.tMain
+                                            font.pixelSize: 12
+                                            wrapMode: TextEdit.Wrap
+                                            selectByMouse: true
+                                            clip: true
+                                            Text {
+                                                visible: fbInput.text.length === 0
+                                                text: tr("例如：点开月相栏时，希望能直接看到未来 24 小时的数据")
+                                                color: root.tSub4
+                                                font.pixelSize: 12
+                                            }
+                                        }
+
+                                        // 右键菜单（只认右键）
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            acceptedButtons: Qt.RightButton
+                                            onPressed: function (mouse) {
+                                                fbInput.forceActiveFocus()
+                                                var p = mapToItem(null, mouse.x, mouse.y)
+                                                root.showTextMenu(fbInput, p.x, p.y)
+                                            }
+                                        }
+                                    }
+
+                                    GlassTextField {
+                                        id: fbContact
+                                        width: parent.width
+                                        theme: root.theme
+                                        placeholder: tr("联系方式（可选，方便回复你）")
+                                    }
+
+                                    Row {
+                                        width: parent.width
+                                        spacing: 12
+
+                                        LiquidGlassButton {
+                                            width: 108
+                                            height: 34
+                                            labelSize: 12
+                                            label: root.fbBusy ? tr("发送中…") : tr("发送反馈")
+                                            theme: root.theme
+                                            busy: root.fbBusy
+                                            enabled: !root.fbBusy
+                                            onClicked: {
+                                                if (fbInput.text.replace(/\s/g, "").length < 4) {
+                                                    root.fbOk = false
+                                                    root.fbMsg = tr("内容太短，写两句再发")
+                                                    return
+                                                }
+                                                root.fbMsg = ""
+                                                root.fbOk = false
+                                                if (!backend.sendFeedback("反馈", fbInput.text, fbContact.text))
+                                                    root.fbBusy = false
+                                            }
+                                        }
+
+                                        Text {
+                                            width: Math.max(0, parent.width - 120)
+                                            height: 34
+                                            verticalAlignment: Text.AlignVCenter
+                                            visible: text !== ""
+                                            text: root.fbMsg
+                                            wrapMode: Text.WordWrap
+                                            font.pixelSize: 11
+                                            color: root.fbOk ? "#34D399" : "#F87171"
+                                        }
+                                    }
+
+                                    Column {
+                                        width: parent.width
+                                        visible: !root.fbReady
+                                        spacing: 8
+
+                                        Text {
+                                            width: parent.width
+                                            text: tr("首次使用要启用通道：到 web3forms.com 填一次邮箱，把收到的 access key 粘到这里。key 只存在本机 config.json，不会公开。")
+                                            wrapMode: Text.WordWrap
+                                            font.pixelSize: 10
+                                            color: root.tSub4
+                                        }
+
+                                        Row {
+                                            width: parent.width
+                                            spacing: 10
+
+                                            GlassTextField {
+                                                id: fbKeyField
+                                                width: Math.max(0, parent.width - 108)
+                                                theme: root.theme
+                                                placeholder: "access key"
+                                            }
+
+                                            LiquidGlassButton {
+                                                width: 98
+                                                height: 38
+                                                labelSize: 12
+                                                label: tr("启用")
+                                                theme: root.theme
+                                                onClicked: {
+                                                    if (backend.saveFeedbackKey(fbKeyField.text)) {
+                                                        root.fbReady = backend.feedbackReady()
+                                                        root.fbOk = root.fbReady
+                                                        root.fbMsg = root.fbReady
+                                                                ? tr("通道已启用")
+                                                                : tr("key 看起来不对，检查是否复制完整")
+                                                        fbKeyField.text = ""
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Text {
+                                        width: parent.width
+                                        visible: root.fbReady
+                                        text: tr("发送后直达 jiuweisangshenzxy2025@outlook.com")
+                                        font.pixelSize: 10
+                                        color: root.tSub4
+                                    }
+                                }
+                            }
+
                             Text {
                                 text: tr("液态玻璃界面：整窗共享光源、边缘折射、无级折射强度与实时预览。")
                                 width: parent.width
@@ -4208,6 +5109,450 @@ Window {
             interval: 2400
             repeat: false
             onTriggered: settingsPanel.savedFlash = false
+        }
+    }
+
+    // ================= 刷新时的窗口边缘跑马灯（Siri 式光环） =================
+    // 只有手动点刷新才点亮：一层 ShaderEffect 沿窗口圆角边缘画光带，
+    // 一块高斯光斑绕着窗口跑一周（2.7s），加载结束后 intensity 淡回 0，
+    // 定时器随即停止——不刷新时这一层完全不可见、不耗 GPU。
+    ShaderEffect {
+        id: edgeGlow
+        anchors.fill: parent
+        z: 980
+        visible: root.edgeGlowIntensity > 0.003
+        property real time: 0
+        property real intensity: root.edgeGlowIntensity
+        property vector2d size: Qt.vector2d(width, height)
+        property real radius: root.maximized ? 0 : 26
+        property color tint: "#8FD4FF"
+        // 手点刷新：以刷新按钮为圆心先扩散一道波把整屏扫一遍（ripple 0→1），
+        // 扫完这一层自动消失，边缘跑马灯接着绕圈转。
+        property vector2d origin: Qt.vector2d(width - 60, 40)
+        property real ripple: 1.0
+        fragmentShader: "edge_glow.frag.qsb"
+
+        Timer {
+            interval: 16
+            repeat: true
+            running: root.edgeGlowIntensity > 0.003
+            onTriggered: edgeGlow.time = (edgeGlow.time + 0.0058) % 1.0
+        }
+    }
+
+    Connections {
+        target: root
+        function onLoadingChanged() {
+            // 自动刷新（10 分钟一次）也要点亮，不能只有手点刷新才有光
+            if (root.loading) {
+                if (root.edgeGlowIntensity < 0.6)
+                    root.edgeGlowIntensity = 1.0
+            } else if (root.edgeGlowIntensity > 0) {
+                root.edgeGlowIntensity = 0
+            }
+        }
+    }
+
+    // 扩散波：0→1 一次约 780ms，结束后 ripple=1 时 shader 直接跳过这一层
+    NumberAnimation {
+        id: glowRippleAnim
+        target: edgeGlow
+        property: "ripple"
+        from: 0
+        to: 1
+        duration: 780
+        easing.type: Easing.OutQuad
+    }
+
+    // 手点刷新按钮：点亮总强度 + 从按钮中心开一波扩散
+    function triggerRefreshGlow(src) {
+        root.edgeGlowIntensity = 1.0
+        if (src) {
+            try {
+                var p = src.mapToItem(root.contentItem, src.width / 2, src.height / 2)
+                edgeGlow.origin = Qt.vector2d(p.x, p.y)
+            } catch (e) {}
+        }
+        glowRippleAnim.stop()
+        edgeGlow.ripple = 0
+        glowRippleAnim.start()
+    }
+
+    // ================= 桌面小组件（独立置顶小窗：悬停展开、移开收起） =================
+    // 用 createObject(null) 单独创建、parent 传 null：如果直接写在主窗里面，
+    // 它会变成主窗的 owned window，主窗一最小化/收托盘，系统就把小组件一起藏了。
+    property var widgetWin: null
+
+    Component {
+        id: widgetComp
+        DesktopWidget {
+            tempUnit: root.tempUnit
+            wx: root.wd
+            enable: root.widgetEnabled
+            // 只有「关闭后收到托盘」模式下，单击小组件才唤起主界面
+            trayMode: root.closeAction === "tray"
+            initPos: {
+                try {
+                    return JSON.parse((typeof initialWidgetPos !== "undefined" && initialWidgetPos)
+                                      ? initialWidgetPos : "[]")
+                } catch (e) {
+                    return []
+                }
+            }
+            onOpenRequested: root.showFromTray()
+        }
+    }
+
+    // ================= 托盘右键菜单 =================
+    // QGuiApplication 下用不了 QWidget 的 QMenu，所以这里自绘一个小窗：
+    // 无边框、置顶、Tool，跟随主题配色，点击外部或按 Esc 关闭。
+    property var trayMenuWin: null
+
+    // 托盘右键：main.py 发信号过来（QMetaObject.invokeMethod 调不到 QML 函数，只能走信号）
+    Connections {
+        target: backend
+        function onTrayMenuRequested(px, py) { root.showTrayMenu(px, py) }
+    }
+
+    function showTrayMenu(px, py) {
+        if (!root.trayMenuWin)
+            return
+        root.trayMenuWin.popupAt(px, py)
+    }
+
+    Component {
+        id: trayMenuComp
+        Window {
+            id: tm
+            width: 188
+            height: menuCol.implicitHeight + 22
+            color: "transparent"
+            flags: Qt.Popup | Qt.WindowStaysOnTopHint | Qt.NoDropShadowWindowHint
+            visible: false
+
+            property var keys: ["show", "widget", "settings", "gap", "quit"]
+
+            function popupAt(px, py) {
+                var sw = 1920
+                var sh = 1080
+                try { sw = Screen.width; sh = Screen.height } catch (e) {}
+                var w = tm.width
+                var h = tm.height
+                // 默认弹在鼠标左上方（托盘一般在右下角），越界时翻到另一侧
+                var x = px - w + 6
+                var y = py - h - 6
+                if (x < 6) x = 6
+                if (x + w > sw - 6) x = sw - w - 6
+                if (y < 6) y = py + 10
+                if (y + h > sh - 6) y = sh - h - 6
+                tm.x = Math.round(x)
+                tm.y = Math.round(y)
+                // Qt.Popup：由 Qt 自己抓鼠标，点外面/按 Esc 自动关闭，
+                // 不依赖窗口是否抢到前台激活权（后台进程抢不到，原来的方案就是死在这）
+                tm.visible = true
+            }
+
+            function labelFor(k) {
+                if (k === "show") return root.tr("显示主界面")
+                if (k === "widget") return root.widgetEnabled ? root.tr("关闭桌面小组件") : root.tr("开启桌面小组件")
+                if (k === "settings") return root.tr("设置")
+                if (k === "quit") return root.tr("退出天气")
+                return ""
+            }
+
+            function activate(k) {
+                tm.visible = false
+                if (k === "show") {
+                    root.showFromTray()
+                } else if (k === "widget") {
+                    try { backend.setWidgetEnabled(!root.widgetEnabled) } catch (e) {}
+                } else if (k === "settings") {
+                    root.showFromTray()
+                    settingsPanel.open()
+                } else if (k === "quit") {
+                    root.bypassClose = true
+                    try { backend.quitApp() } catch (e2) { Qt.quit() }
+                }
+            }
+
+            onVisibleChanged: {
+                if (visible) {
+                    root.touchGlass()
+                    tm.openedRecently = true
+                    armTimer.restart()
+                }
+            }
+            // 点菜单外面自动收起：本进程没激活时 Qt.Popup 收不到外面的点击，
+            // 所以自己轮询鼠标键，按下的位置不在菜单上就关。
+            MouseArea {
+                id: hoverGuard
+                anchors.fill: parent
+                hoverEnabled: true
+                acceptedButtons: Qt.NoButton
+            }
+
+            Timer {
+                id: outsideTimer
+                interval: 60
+                repeat: true
+                running: tm.visible && !tm.openedRecently
+                onTriggered: {
+                    if (!backend.mouseButtonDown())
+                        return
+                    if (!hoverGuard.containsMouse)
+                        tm.visible = false
+                }
+            }
+
+            // 刚弹出的 200ms 内不判定（右键本身就是"按下"状态）
+            property bool openedRecently: false
+            Timer {
+                id: armTimer
+                interval: 200
+                onTriggered: tm.openedRecently = false
+            }
+
+            // 投影：两层柔化矩形，替代 QWidget 菜单的系统阴影
+            Rectangle {
+                anchors.fill: card
+                anchors.margins: -4
+                radius: 18
+                color: "#0A0F1E"
+                opacity: 0.22
+            }
+
+            Rectangle {
+                id: card
+                anchors.fill: parent
+                anchors.margins: 4
+                radius: 13
+                color: root.light ? "#F7FFFFFF" : "#F2162236"
+                border.width: 1
+                border.color: root.light ? "#331C2B4A" : "#24FFFFFF"
+            }
+
+            Column {
+                id: menuCol
+                x: 8
+                y: 11
+                width: tm.width - 16
+                spacing: 2
+
+                Repeater {
+                    model: tm.keys
+                    Item {
+                        width: menuCol.width
+                        height: (modelData === "gap") ? 9 : 30
+
+                        Rectangle {
+                            visible: modelData === "gap"
+                            x: 4
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: parent.width - 8
+                            height: 1
+                            color: root.light ? "#1F1C2B4A" : "#1FFFFFFF"
+                        }
+
+                        Rectangle {
+                            anchors.fill: parent
+                            visible: modelData !== "gap"
+                            radius: 8
+                            color: (modelData === "quit") ? "#E5484D" : (root.light ? "#141C2B4A" : "#1AFFFFFF")
+                            opacity: (hoverArea.containsMouse && modelData !== "gap") ? 1.0 : 0.0
+                            Behavior on opacity { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
+                        }
+
+                        Text {
+                            visible: modelData !== "gap"
+                            anchors.left: parent.left
+                            anchors.leftMargin: 10
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: tm.labelFor(modelData)
+                            font.pixelSize: 12
+                            color: (modelData === "quit")
+                                   ? ((hoverArea.containsMouse) ? "#FFFFFF" : "#E5484D")
+                                   : (root.light ? "#1C2B4A" : "#FFFFFF")
+                        }
+
+                        MouseArea {
+                            id: hoverArea
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            enabled: modelData !== "gap"
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: tm.activate(modelData)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 从托盘恢复后补一次原生窗口样式（最大化/任务栏行为）
+    Timer {
+        id: restoreFix
+        interval: 30
+        repeat: false
+        onTriggered: {
+            try { backend.report("restore") } catch (e) {}
+        }
+    }
+
+    // ================= 首次关闭询问：锁住界面，二选一之后才真正关闭 =================
+    Item {
+        id: closeAsk
+        anchors.fill: parent
+        z: 1200
+        visible: root.closeAskOpen
+        opacity: root.closeAskOpen ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+
+        Rectangle {
+            anchors.fill: parent
+            color: root.light ? "#5C0F1828" : "#99070C14"
+
+            // 吃掉所有点击与滚轮：询问期间界面处于锁定状态
+            MouseArea {
+                anchors.fill: parent
+                hoverEnabled: true
+                acceptedButtons: Qt.AllButtons
+                onWheel: function (w) { w.accepted = true }
+                onClicked: {}
+            }
+        }
+
+        Rectangle {
+            id: closeCard
+            width: 432
+            height: 226
+            anchors.centerIn: parent
+            radius: 22
+            color: root.light ? "#F7FFFFFF" : "#F2262C38"
+            border.width: 1
+            border.color: root.light ? "#CCFFFFFF" : "#2EFFFFFF"
+
+            SequentialAnimation {
+                running: root.closeAskOpen
+                PropertyAction { target: closeCard; property: "scale"; value: 0.94 }
+                ParallelAnimation {
+                    NumberAnimation { target: closeCard; property: "scale"; to: 1; duration: 200; easing.type: Easing.OutCubic }
+                }
+            }
+
+            Column {
+                anchors.fill: parent
+                anchors.margins: 24
+                spacing: 8
+
+                Text {
+                    text: tr("要关闭天气吗？")
+                    font.pixelSize: 18
+                    font.weight: Font.DemiBold
+                    color: root.tMain
+                }
+                Text {
+                    width: parent.width
+                    text: tr("关闭方式只问这一次，之后可以在设置里随时改。")
+                    font.pixelSize: 12
+                    color: root.tSub2
+                    wrapMode: Text.WordWrap
+                }
+
+                Item { width: 1; height: 10 }
+
+                Row {
+                    spacing: 12
+
+                    // 收到托盘
+                    Column {
+                        width: 186
+                        spacing: 6
+                        Rectangle {
+                            width: parent.width
+                            height: 44
+                            radius: 22
+                            color: trayOpt.containsMouse ? "#2F6FE0" : "#2D6FE8"
+                            Behavior on color { ColorAnimation { duration: 140 } }
+                            Rectangle {
+                                anchors.fill: parent
+                                anchors.margins: 1
+                                radius: 21
+                                color: "transparent"
+                                border.width: 1
+                                border.color: "#66FFFFFF"
+                            }
+                            Row {
+                                anchors.centerIn: parent
+                                spacing: 7
+                                Text {
+                                    text: "⤓"
+                                    font.pixelSize: 15
+                                    color: "#FFFFFF"
+                                    anchors.verticalCenter: parent.verticalCenter
+                                }
+                                Text {
+                                    text: tr("收到托盘")
+                                    font.pixelSize: 13
+                                    font.weight: Font.DemiBold
+                                    color: "#FFFFFF"
+                                    anchors.verticalCenter: parent.verticalCenter
+                                }
+                            }
+                            MouseArea {
+                                id: trayOpt
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.chooseCloseAction("tray")
+                            }
+                        }
+                        Text {
+                            width: parent.width
+                            text: tr("后台继续刷新，托盘图标可随时唤回")
+                            font.pixelSize: 10
+                            color: root.tSub4
+                            wrapMode: Text.WordWrap
+                        }
+                    }
+
+                    // 完全退出
+                    Column {
+                        width: 186
+                        spacing: 6
+                        Rectangle {
+                            width: parent.width
+                            height: 44
+                            radius: 22
+                            color: quitOpt.containsMouse ? (root.light ? "#141C2B4A" : "#26FFFFFF")
+                                                         : (root.light ? "#0F1C2B4A" : "#1AFFFFFF")
+                            border.width: 1
+                            border.color: root.tChromeBd
+                            Behavior on color { ColorAnimation { duration: 140 } }
+                            Text {
+                                anchors.centerIn: parent
+                                text: tr("完全退出")
+                                font.pixelSize: 13
+                                font.weight: Font.DemiBold
+                                color: root.tMain
+                            }
+                            MouseArea {
+                                id: quitOpt
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.chooseCloseAction("quit")
+                            }
+                        }
+                        Text {
+                            width: parent.width
+                            text: tr("停止刷新，桌面小组件一起消失")
+                            font.pixelSize: 10
+                            color: root.tSub4
+                            wrapMode: Text.WordWrap
+                        }
+                    }
+                }
+            }
         }
     }
 }

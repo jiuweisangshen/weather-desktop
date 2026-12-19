@@ -9,7 +9,7 @@ import time
 from PySide6.QtCore import QObject, QTimer, Signal, Slot, QUrl
 from PySide6.QtGui import QDesktopServices, QImage
 
-from . import ai, config, fetch, i18n
+from . import ai, config, feedback, fetch, i18n, places
 from .cache import Cache
 
 AUTO_REFRESH_MS = 10 * 60 * 1000  # 每 10 分钟自动刷新
@@ -30,11 +30,19 @@ class Backend(QObject):
     aiAdviceReady = Signal(str)
     aiAdviceError = Signal(str)
     aiTestFinished = Signal(bool, str)
+    # 用户反馈（走 Web3Forms，公开 access key，无邮箱密码）
+    feedbackBusyChanged = Signal(bool)
+    feedbackFinished = Signal(bool, str)
+    # 桌面小组件开关变化（设置页 → 主程序创建/销毁小组件窗口）
+    widgetEnabledChanged = Signal(bool)
+    # 托盘右键：由 main.py 发过来（逻辑像素坐标），QML 收到后弹出菜单
+    trayMenuRequested = Signal(int, int)
     # 内部信号：QTimer 只能在主线程起停，取数线程里的失败要先交回主线程
     _retryNeeded = Signal(int, str)     # (seq, 错误文案) —— 请求安排下一次重试
     _attemptDone = Signal(int)          # (seq) —— 一次取数尝试结束
     _aiResult = Signal(int, bool, str)  # (seq, ok, 文案) —— AI 请求结束
     _aiTestResult = Signal(int, bool, str)
+    _feedbackResult = Signal(int, bool, str)
 
     def __init__(self, cfg: dict):
         super().__init__()
@@ -71,6 +79,11 @@ class Backend(QObject):
         self._ai_test_busy = False
         self._aiResult.connect(self._on_ai_result)
         self._aiTestResult.connect(self._on_ai_test_result)
+
+        # 反馈状态：一次只允许一条在飞，避免连点重复投递
+        self._feedback_seq = 0
+        self._feedback_busy = False
+        self._feedbackResult.connect(self._on_feedback_result)
 
     def _on_watchdog(self):
         if not self._busy:
@@ -118,9 +131,31 @@ class Backend(QObject):
 
     @Slot(str)
     def request(self, query: str = ""):
+        # 同一个地名再来一次（刷新按钮 / 自动刷新）：沿用上次地区选择器解析出的坐标
+        loc = None
+        if (query or "") == (self._last_query or "") and getattr(self, "_last_loc", None):
+            loc = self._last_loc
+        self._start(query, loc)
+
+    @Slot(str, str, str)
+    def requestRegion(self, prov: str, city: str, area: str):
+        """地区选择器选完省/市/区县：用行政区划坐标直接定位，不再走地名模糊匹配。"""
+        try:
+            loc = places.resolve_region(prov, city, area)
+        except Exception as e:  # noqa: BLE001
+            self.report("region resolve err: " + str(e))
+            loc = None
+        if not loc:
+            self.errorOccurred.emit(i18n.tr("这个地区暂时无法定位，试试直接搜索城市名"))
+            return
+        label = "".join(x for x in (prov, city or "", area or "") if x)
+        self._start(label, loc)
+
+    def _start(self, query: str, loc: dict):
         # 允许用户手动搜索覆盖正在进行的请求：旧线程会被序号作废，不再卡住 loading
         self._cfg = config.load_config()  # 每次重读，确保拿到最新的 last_city
         self._last_query = query or ""
+        self._last_loc = loc
         self._timer.start()  # 手动点击刷新后，下次自动刷新从此刻重新计
         self._seq += 1
         seq = self._seq
@@ -129,6 +164,7 @@ class Backend(QObject):
         self._retry_idx = 0
         self._retry_start = 0.0
         self._retry_query = query or None
+        self._retry_loc = loc
         self.loadingChanged.emit(True)
         try:
             timeout_sec = float(self._cfg.get("timeout_sec", 20) or 20)
@@ -158,13 +194,13 @@ class Backend(QObject):
 
             threading.Thread(target=_prewarm, daemon=True).start()
 
-        threading.Thread(target=self._work, args=(seq, query or None, False), daemon=True).start()
+        threading.Thread(target=self._work, args=(seq, query or None, False, loc), daemon=True).start()
 
     # ---------- 取数 + 失败重试 ----------
-    def _work(self, seq: int, query, is_retry: bool):
+    def _work(self, seq: int, query, is_retry: bool, loc=None):
         """取数线程：成功就上屏，失败交回主线程按 5s/15s/20s 重试。"""
         try:
-            payload = fetch.fetch_weather(query, self._cfg, use_cache=False)
+            payload = fetch.fetch_weather(query, self._cfg, use_cache=False, loc=loc)
             if seq != self._seq:
                 return
             self._retry_idx = 0
@@ -217,17 +253,59 @@ class Backend(QObject):
             timeout_sec = 20.0
         timeout_sec = max(5.0, min(60.0, timeout_sec))
         self._watchdog.start(int((timeout_sec + 35) * 1000))
-        threading.Thread(target=self._work, args=(self._seq, self._retry_query, True), daemon=True).start()
+        threading.Thread(target=self._work, args=(self._seq, self._retry_query, True, self._retry_loc), daemon=True).start()
 
     @Slot(str, result=str)
     def suggest(self, text: str):
         """搜索候选：本地区县/常用城市/国外别名前缀匹配（同步返回 JSON）"""
         try:
             from weather_app import geo
-            return json.dumps(geo.suggest_candidates(text), ensure_ascii=False)
+            items = geo.suggest_candidates(text)
+            # 地名跟着界面语言走（英文/繁体），界面文案仍由 QML 的 tr() 处理
+            for it in items:
+                try:
+                    it["label"] = places.localize_name(it.get("label", ""))
+                    it["sub"] = places.localize_name(it.get("sub", ""))
+                except Exception:  # noqa: BLE001
+                    pass
+            return json.dumps(items, ensure_ascii=False)
         except Exception as e:  # noqa: BLE001
             self.report("suggest err: " + str(e))
             return "[]"
+
+    # ---------- 地名多语言 / 地区选择 ----------
+    @Slot(str, result=str)
+    def placeText(self, name: str) -> str:
+        """地名（城市/省/国家）按当前语言显示：中文原样、繁体转、英文用拼音/标准名。"""
+        try:
+            return places.localize_name(name)
+        except Exception:  # noqa: BLE001
+            return name
+
+    @Slot(result=str)
+    def regions(self) -> str:
+        """中国 省/市/区县 三级数据（JSON 字符串，地区选择器首次打开时取一次）"""
+        try:
+            return places.regions_json()
+        except Exception as e:  # noqa: BLE001
+            self.report("regions err: " + str(e))
+            return "{}"
+
+    @Slot(QObject, int, result=bool)
+    def beginSystemResize(self, window, edges: int) -> bool:
+        """无边框窗口从边缘/四角缩放：交给系统原生缩放循环（平滑、可贴边）。
+
+        测试环境可设 WEATHER_NO_SYSTEM_RESIZE=1 强制返回 False，走 QML 手动兜底。
+        """
+        if os.environ.get("WEATHER_NO_SYSTEM_RESIZE") == "1":
+            return False
+        try:
+            from PySide6.QtCore import Qt
+            if window is None:
+                return False
+            return bool(window.startSystemResize(Qt.Edges(int(edges))))
+        except Exception:  # noqa: BLE001
+            return False
 
     @Slot(str)
     def openLink(self, url: str):
@@ -327,6 +405,7 @@ class Backend(QObject):
                 "timeout_sec": _int("timeout_sec", 20, 5, 60),
                 "temp_unit": s.get("temp_unit") if s.get("temp_unit") in ("C", "F") else "C",
                 "anim_level": s.get("anim_level") if s.get("anim_level") in ("full", "simple", "off") else "full",
+                "bg_motion": bool(s.get("bg_motion", True)),
                 "backup_source": s.get("backup_source") if s.get("backup_source") in ("auto", "wttr", "chinacom") else "auto",
                 "hover_brightness": round(_float("hover_brightness", 1.0, 0.0, 2.0), 3),
                 "glass_refraction": round(_float("glass_refraction", 20.0, 0.0, 60.0), 1),
@@ -494,6 +573,217 @@ class Backend(QObject):
         self._ai_test_busy = False
         self.aiTestFinished.emit(ok, msg)
 
+    # ---------- 用户反馈 ----------
+    @Slot(result=bool)
+    def feedbackReady(self) -> bool:
+        """通道是否已启用（有没有 access key）。不返回 key 本身。"""
+        try:
+            return feedback.is_ready(config.load_config())
+        except Exception:  # noqa: BLE001
+            return False
+
+    @Slot(str, result=bool)
+    def saveFeedbackKey(self, key: str) -> bool:
+        """只改写 feedback_key 这一个键，不触碰任何其它设置（尤其是 API Key）。"""
+        try:
+            return config.save_setting("feedback_key", str(key or "").strip()[:160])
+        except Exception:  # noqa: BLE001
+            return False
+
+    @Slot(str, str, str, result=bool)
+    def sendFeedback(self, category: str, content: str, contact: str) -> bool:
+        if self._feedback_busy:
+            return False
+        try:
+            cfg = config.load_config()
+        except Exception:  # noqa: BLE001
+            cfg = {}
+        if not feedback.is_ready(cfg):
+            self.feedbackFinished.emit(
+                False, i18n.tr("反馈邮件通道还没启用，需要先填入 access key"))
+            return False
+
+        city = ""
+        try:
+            loc = (self._last_weather or {}).get("location") or {}
+            city = str(loc.get("name") or "")
+        except Exception:  # noqa: BLE001
+            city = ""
+
+        self._feedback_seq += 1
+        seq = self._feedback_seq
+        self._feedback_busy = True
+        self.feedbackBusyChanged.emit(True)
+        threading.Thread(
+            target=self._feedback_work,
+            args=(seq, cfg, category, content, contact, city),
+            daemon=True,
+        ).start()
+        return True
+
+    def _feedback_work(self, seq: int, cfg: dict, category: str,
+                       content: str, contact: str, city: str):
+        try:
+            msg = feedback.submit(cfg, category, content, contact,
+                                  version=config.APP_VERSION, city=city)
+            self._feedbackResult.emit(seq, True, msg)
+        except feedback.FeedbackError as e:
+            self._feedbackResult.emit(seq, False, str(e))
+        except Exception as e:  # noqa: BLE001
+            self._feedbackResult.emit(seq, False, i18n.tr("发送失败：") + str(e)[:180])
+
+    def _on_feedback_result(self, seq: int, ok: bool, msg: str):
+        if seq != self._feedback_seq:
+            return
+        self._feedback_busy = False
+        self.feedbackBusyChanged.emit(False)
+        self.feedbackFinished.emit(ok, msg)
+
+    # ---------- 关闭行为 / 桌面小组件 ----------
+    @Slot(result=str)
+    def closeAction(self) -> str:
+        """关闭按钮当前行为：ask / tray / quit"""
+        try:
+            return str(config.load_config().get("close_action") or "ask")
+        except Exception:  # noqa: BLE001
+            return "ask"
+
+    @Slot(str, result=bool)
+    def setCloseAction(self, action: str) -> bool:
+        a = str(action or "").strip()
+        if a not in ("ask", "tray", "quit"):
+            return False
+        ok = config.save_setting("close_action", a)
+        if ok:
+            self._cfg["close_action"] = a
+        return ok
+
+    @Slot(result=bool)
+    def widgetEnabled(self) -> bool:
+        try:
+            return bool(config.load_config().get("widget_enabled", False))
+        except Exception:  # noqa: BLE001
+            return False
+
+    @Slot(bool, result=bool)
+    def setWidgetEnabled(self, on: bool) -> bool:
+        ok = config.save_setting("widget_enabled", bool(on))
+        if ok:
+            self._cfg["widget_enabled"] = bool(on)
+            self.widgetEnabledChanged.emit(bool(on))
+        return ok
+
+    @Slot(int, int)
+    def widgetMoved(self, x: int, y: int) -> None:
+        """记住小组件位置（拖动结束后调用）"""
+        try:
+            config.save_setting("widget_pos", [int(x), int(y)])
+        except Exception:  # noqa: BLE001
+            pass
+
+    @Slot(QObject)
+    def widgetAttach(self, item) -> None:
+        """把小组件那个独立窗口对象交给后端。
+
+        小组件是 createObject(null) 单独建的顶层窗，和主窗是两个 QWindow，
+        之前 _win 指的是主窗（结果所有窗口操作都打到最大化主窗上）。
+        QML 把自己的 contentItem 传进来，从这里反查 QQuickWindow 最稳。
+        """
+        try:
+            import shiboken6
+            from PySide6.QtQuick import QQuickWindow
+
+            ptr = shiboken6.getCppPointer(item)[0]
+            w = shiboken6.wrapInstance(ptr, QQuickWindow)
+            self._widget_win = w
+        except Exception:  # noqa: BLE001
+            pass
+
+    @Slot(result=bool)
+    def mouseButtonDown(self) -> bool:
+        """托盘菜单用：查一下此刻鼠标左/右键是不是按下状态。
+
+        Qt.Popup 在外面的窗口上点击时不一定会收到事件（本进程没激活），
+        菜单会一直挂着，所以 QML 起个定时器问这里，点外面就自己收起。
+        """
+        import sys as _sys
+        if _sys.platform != "win32":
+            return False
+        import ctypes
+        u = ctypes.windll.user32
+        return bool(u.GetAsyncKeyState(0x01) & 0x8000) or bool(u.GetAsyncKeyState(0x02) & 0x8000)
+
+    @Slot(int, int, int, int)
+    def widgetGeom(self, x: int, y: int, w: int, h: int) -> None:
+        """小组件窗口位置和尺寸一次下发。
+
+        以前在 QML 里分别写 x/width，Qt 会分成两次 SetWindowPos（先改尺寸、再挪位置），
+        中间那一帧就是"新宽度 + 旧位置"，肉眼看到的就是卡片横跳/闪一下。
+        这里一次 setGeometry，Windows 只收到一个 SetWindowPos(MOVE|SIZE)，没有中间态。
+        """
+        win = getattr(self, "_widget_win", None)
+        if win is None:
+            return
+        try:
+            win.setGeometry(int(x), int(y), max(1, int(w)), max(1, int(h)))
+        except Exception:  # noqa: BLE001
+            pass
+
+    @Slot(bool)
+    def setWindowMaximized(self, on: bool) -> None:
+        """记住主窗口是否最大化：下次启动直接按这个状态打开，
+        不再固定掉回 1260×860 的窗口态。只在值真的变化时写盘，避免拖动窗口时反复 IO。"""
+        try:
+            if bool(self._cfg.get("win_maximized", True)) == bool(on):
+                return
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            if config.save_setting("win_maximized", bool(on)):
+                self._cfg["win_maximized"] = bool(on)
+        except Exception:  # noqa: BLE001
+            pass
+
+    @Slot(str, result=bool)
+    def setWidgetPos(self, pos_json: str) -> bool:
+        """清空/写回小组件位置；传 "[]" 表示回到默认右上角"""
+        try:
+            data = json.loads(pos_json)
+            if not isinstance(data, list):
+                return False
+            return config.save_setting("widget_pos", data)
+        except Exception:  # noqa: BLE001
+            return False
+
+    @Slot()
+    def quitApp(self) -> None:
+        """设置页里的「退出应用」（托盘模式下唯一的正常退出入口）"""
+        from PySide6.QtCore import QCoreApplication
+        QCoreApplication.quit()
+
+    @Slot(result="QVariantList")
+    def cursorPos(self):
+        """全局鼠标位置（逻辑像素，与 QML 窗口坐标同一套）。
+
+        桌面小组件是置顶的 Tool 窗口，Windows 下拿不到可靠的 hover 事件，
+        所以由 QML 侧定时轮询这个值判断鼠标是否落在卡片上。
+        """
+        try:
+            from PySide6.QtGui import QCursor
+            p = QCursor.pos()
+            return [p.x(), p.y()]
+        except Exception:  # noqa: BLE001
+            return [0, 0]
+
+    @Slot(result=bool)
+    def leftButtonDown(self) -> bool:
+        """左键是否按下（仅 Windows 有效），用于小组件的点击判定。"""
+        try:
+            import ctypes
+            return bool(ctypes.windll.user32.GetAsyncKeyState(0x01) & 0x8000)
+        except Exception:  # noqa: BLE001
+            return False
+
     @Slot(result=str)
     def getSettings(self):
         """返回当前设置 JSON（绝不包含 ai_api_key 明文）。"""
@@ -512,6 +802,7 @@ class Backend(QObject):
                 "timeout_sec": data.get("timeout_sec", 20),
                 "temp_unit": data.get("temp_unit", "C"),
                 "anim_level": data.get("anim_level", "full"),
+                "bg_motion": bool(data.get("bg_motion", True)),
                 "backup_source": data.get("backup_source", "auto"),
                 "hover_brightness": data.get("hover_brightness", 1.0),
                 "glass_refraction": data.get("glass_refraction", 20.0),
@@ -529,6 +820,9 @@ class Backend(QObject):
                 "ai_max_tokens": data.get("ai_max_tokens", 600),
                 "ai_has_key": key_set,
                 "ai_configured": ai.is_configured(ai_cfg),
+                "close_action": data.get("close_action", "ask"),
+                "widget_enabled": bool(data.get("widget_enabled", False)),
+                "widget_pos": data.get("widget_pos", []),
             }, ensure_ascii=False)
         except Exception:
             return json.dumps({
@@ -542,6 +836,7 @@ class Backend(QObject):
                 "ai_port": 443, "ai_model": ai.DEFAULT_MODEL,
                 "ai_timeout_sec": 60, "ai_temperature": 0.4,
                 "ai_max_tokens": 600, "ai_has_key": False, "ai_configured": False,
+                "close_action": "ask", "widget_enabled": False, "widget_pos": [],
             })
 
     @Slot(str)

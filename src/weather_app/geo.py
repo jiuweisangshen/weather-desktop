@@ -11,6 +11,9 @@ import time
 
 import requests
 
+from weather_app.geo_suggest import ENGLISH as _ENGLISH_ALIASES
+from weather_app.geo_suggest import PINYIN as _PINYIN
+
 _GEO_URL = "https://geocoding-api.open-meteo.com/v1/search"
 _UA = {"User-Agent": "WeatherAggregate/1.0"}
 
@@ -284,6 +287,14 @@ def geocode(query: str, timeout: float = 8) -> dict:
     if hit:
         return hit
 
+    # 拼音 / 首字母 / 英文别名解析："beijing"/"bj"/"tokyo" -> "北京"/"东京"
+    resolved = _resolve_ascii_input(q)
+    if resolved and resolved != q:
+        q = resolved
+        hit = local_lookup(q)
+        if hit:
+            return hit
+
     # 后缀剥离变体优先搜索："上海市" -> "上海"（原词常被 Open-Meteo 错配到同名村镇）
     cands, used_v = [], None
     for v in (_strip_admin(q) or [q]):
@@ -364,42 +375,88 @@ _COUNTRY_ZH = {
 }
 
 
+def _ascii_norm(s: str) -> str:
+    """只保留 ASCII 字母数字并转小写（拼音/英文匹配用）。"""
+    return "".join(ch for ch in (s or "").lower() if ch.isascii() and ch.isalnum())
+
+
+def _resolve_ascii_input(q: str) -> str | None:
+    """把拼音/缩写/英文名解析成候选中的中文地名；无匹配返回 None。"""
+    if not q or any(ord(ch) > 127 for ch in q):
+        return None
+    if not _ascii_norm(q):
+        return None
+    cand = suggest_candidates(q, limit=1)
+    return cand[0]["label"] if cand else None
+
+
 def suggest_candidates(text: str, limit: int = 10) -> list:
-    """搜索候选栏数据：本地区县 + 常用城市 + 国外别名，前缀/包含匹配"""
+    """搜索候选栏数据：本地区县 + 常用城市 + 国外别名。
+
+    支持中文前缀/包含匹配，也支持拼音全拼、首字母缩写和英文别名
+    （如 bei / bj / beijing / tokyo → 北京 / 东京）。
+    """
     q = (text or "").strip()
     if not q:
         return []
+    ascii_only = all(ord(ch) < 128 for ch in q)
+    qn = _ascii_norm(q) if ascii_only else ""
+
+    # 英文别名 → 中文标签（反向索引，供候选条目带上英文名）
+    en_by_label = {}
+    for key, lab in _ENGLISH_ALIASES.items():
+        en_by_label.setdefault(lab, []).append(key)
+
     pool = []
 
-    def add(name, sub):
-        pool.append({"label": name, "sub": sub})
+    def add(name, sub, prio):
+        py = _PINYIN.get(name, ("", ""))
+        pool.append({
+            "label": name, "sub": sub, "_prio": prio,
+            "_full": py[0], "_ini": py[1], "_en": en_by_label.get(name, []),
+        })
 
     for k, (city, _la, _lo) in LOCAL_DISTRICTS.items():
-        add(k, city)
+        add(k, city, 2)
     for name, prov in COMMON_CITIES:
-        add(name, prov)
+        add(name, prov, 0)
     for zh, (en, cc) in ALIASES.items():
-        add(zh, _COUNTRY_ZH.get(cc, cc))
+        add(zh, _COUNTRY_ZH.get(cc, cc), 1)
 
     def rank(it):
         n = it["label"]
         if n == q:
             return 0
+        if qn:
+            full, ini, ens = it["_full"], it["_ini"], it["_en"]
+            if full == qn or ini == qn or qn in ens:
+                return 1
+            if (full and full.startswith(qn)) or (ini and ini.startswith(qn)) \
+                    or any(e.startswith(qn) for e in ens):
+                return 2
         if n.startswith(q):
-            return 1
+            return 3
+        if qn:
+            if (it["_full"] and qn in it["_full"]) or (it["_ini"] and qn in it["_ini"]) \
+                    or any(qn in e for e in it["_en"]):
+                return 4
         if q in n:
-            return 2
-        return 3
+            return 5
+        return 99
 
-    matched = [x for x in pool if rank(x) < 3]
-    matched.sort(key=lambda x: (rank(x), x["label"]))
+    matched = []
+    for x in pool:
+        r = rank(x)
+        if r < 99:
+            matched.append((r, x["_prio"], x["label"], x))
+    matched.sort(key=lambda t: (t[0], t[1], t[2]))
     # 同名去重（区县与城市可能同名）
     seen, out = set(), []
-    for x in matched:
+    for _r, _p, _l, x in matched:
         if x["label"] in seen:
             continue
         seen.add(x["label"])
-        out.append(x)
+        out.append({"label": x["label"], "sub": x["sub"]})
         if len(out) >= limit:
             break
     return out

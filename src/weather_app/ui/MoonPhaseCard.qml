@@ -8,6 +8,9 @@ GlassCard {
     id: card
     property var wd: ({})
     property int _tick: 0
+    // 详情抽屉是否正展开在月相卡上
+    property bool active: false
+    signal clicked()
 
     // 多语言：文案统一走 tr("简体原文")，由 Python 词典翻译
     function tr(text) {
@@ -182,126 +185,27 @@ GlassCard {
         }
     }
 
-    // ==================== 月面绘制 ====================
-    function paintMoon(ctx, w, h) {
-        ctx.clearRect(0, 0, w, h)
-        var R = Math.min(w, h) / 2 - 8
-        var cx = w / 2
-        var cy = h / 2
-        var p = (card.info && card.info.phase !== undefined) ? card.info.phase : 0
-
-        // 外圈冷光
-        var glow = ctx.createRadialGradient(cx, cy, R * 0.78, cx, cy, R * 1.30)
-        glow.addColorStop(0.0, "rgba(196, 218, 255, 0.26)")
-        glow.addColorStop(0.55, "rgba(160, 192, 255, 0.10)")
-        glow.addColorStop(1.0, "rgba(120, 160, 255, 0)")
-        ctx.fillStyle = glow
-        ctx.beginPath()
-        ctx.arc(cx, cy, R * 1.32, 0, Math.PI * 2)
-        ctx.fill()
-
-        // 暗面（地球反照）
-        var dark = ctx.createRadialGradient(cx - R * 0.25, cy - R * 0.30, R * 0.05,
-                                            cx, cy, R * 1.02)
-        dark.addColorStop(0.0, "#1C2946")
-        dark.addColorStop(0.65, "#111B32")
-        dark.addColorStop(1.0, "#0A1224")
-        ctx.beginPath()
-        ctx.arc(cx, cy, R, 0, Math.PI * 2)
-        ctx.fillStyle = dark
-        ctx.fill()
-
-        // 明暗交界线：半圆（右缘）+ 半椭圆（晨昏线）
-        var waxing = p <= 0.5
-        var pp = waxing ? p : 1 - p
-        var rx = R * Math.cos(pp * 2 * Math.PI)
-
-        ctx.save()
-        if (!waxing) {
-            ctx.translate(cx, cy)
-            ctx.scale(-1, 1)
-            ctx.translate(-cx, -cy)
+    // 未来 N 小时的月亮高度角序列（展开卡用），单位：度
+    function hourlySeries(count) {
+        var lat = 39.9042
+        var lon = 116.4074
+        var loc = card.wd && card.wd.location ? card.wd.location : null
+        if (loc) {
+            var a = parseFloat(loc.lat)
+            var b = parseFloat(loc.lon)
+            if (!isNaN(a) && !isNaN(b)) { lat = a; lon = b }
         }
-
-        ctx.beginPath()
-        ctx.arc(cx, cy, R, -Math.PI / 2, Math.PI / 2, false)
-        var k = 0.5522847498
-        if (Math.abs(rx) < 0.6) {
-            ctx.lineTo(cx, cy - R)
-        } else if (rx > 0) {
-            ctx.bezierCurveTo(cx + rx * k, cy + R, cx + rx, cy + R * k, cx + rx, cy)
-            ctx.bezierCurveTo(cx + rx, cy - R * k, cx + rx * k, cy - R, cx, cy - R)
-        } else {
-            var ax = -rx
-            ctx.bezierCurveTo(cx - ax * k, cy + R, cx - ax, cy + R * k, cx - ax, cy)
-            ctx.bezierCurveTo(cx - ax, cy - R * k, cx - ax * k, cy - R, cx, cy - R)
+        var base = new Date()
+        base.setMinutes(0, 0, 0)
+        var out = []
+        for (var i = 0; i < count; i++) {
+            var d = new Date(base.getTime() + i * 3600000)
+            out.push({
+                "t": card.pad2(d.getHours()) + ":00",
+                "v": Math.round(card.moonAltitude(d, lat, lon))
+            })
         }
-        ctx.closePath()
-
-        var lit = ctx.createLinearGradient(cx - R * 0.55, cy - R * 0.70,
-                                           cx + R * 0.60, cy + R * 0.85)
-        lit.addColorStop(0.0, "#FCFDFF")
-        lit.addColorStop(0.45, "#E8EEF8")
-        lit.addColorStop(1.0, "#B7C6DD")
-        ctx.fillStyle = lit
-        ctx.fill()
-
-        // 只在亮面绘制月海与环形山
-        ctx.clip()
-
-        var maria = [
-            [-0.30, -0.16, 0.36, 0.25, "rgba(118, 136, 166, 0.17)"],
-            [ 0.18,  0.12, 0.30, 0.21, "rgba(118, 136, 166, 0.15)"],
-            [-0.04,  0.36, 0.24, 0.17, "rgba(124, 142, 170, 0.13)"],
-            [ 0.34, -0.30, 0.19, 0.15, "rgba(120, 138, 168, 0.12)"]
-        ]
-        for (var i = 0; i < maria.length; i++) {
-            var m = maria[i]
-            ctx.save()
-            ctx.translate(cx + m[0] * R, cy + m[1] * R)
-            ctx.scale(m[2], m[3])
-            ctx.beginPath()
-            ctx.arc(0, 0, R, 0, Math.PI * 2)
-            ctx.restore()
-            ctx.fillStyle = m[4]
-            ctx.fill()
-        }
-
-        var craters = [
-            [-0.44,  0.06, 0.045],
-            [ 0.08, -0.46, 0.036],
-            [ 0.30,  0.34, 0.052],
-            [-0.20, -0.36, 0.030],
-            [ 0.44, -0.08, 0.028],
-            [-0.30,  0.44, 0.026],
-            [ 0.02,  0.16, 0.022],
-            [ 0.38,  0.14, 0.020],
-            [-0.52, -0.16, 0.018]
-        ]
-        for (var j = 0; j < craters.length; j++) {
-            var c = craters[j]
-            var cr = c[2] * R
-            ctx.beginPath()
-            ctx.arc(cx + c[0] * R, cy + c[1] * R, cr, 0, Math.PI * 2)
-            ctx.fillStyle = "rgba(96, 114, 142, 0.18)"
-            ctx.fill()
-            ctx.beginPath()
-            ctx.arc(cx + c[0] * R - cr * 0.25, cy + c[1] * R - cr * 0.28,
-                    cr * 0.68, 0, Math.PI * 2)
-            ctx.fillStyle = "rgba(255, 255, 255, 0.11)"
-            ctx.fill()
-        }
-
-        // 球面明暗：边缘压暗，左上提亮
-        var shade = ctx.createRadialGradient(cx - R * 0.38, cy - R * 0.42, R * 0.08,
-                                             cx, cy, R * 1.06)
-        shade.addColorStop(0.0, "rgba(255, 255, 255, 0)")
-        shade.addColorStop(0.68, "rgba(150, 168, 198, 0.05)")
-        shade.addColorStop(1.0, "rgba(18, 28, 50, 0.40)")
-        ctx.fillStyle = shade
-        ctx.fillRect(cx - R, cy - R, R * 2, R * 2)
-
-        ctx.restore()
+        return out
     }
 
     // ==================== 界面 ====================
@@ -310,29 +214,38 @@ GlassCard {
         spacing: 20
 
         Item {
-            width: 110
-            height: 110
+            // 132 = 月面直径 94 + 上下左右各 19 px 余量：外圈冷光最远到 1.36R，
+            // 原来的 110 框只有 55 半径，光晕在 1.17R 处就被方框硬切成一个方块。
+            width: 132
+            height: 132
             anchors.verticalCenter: parent.verticalCenter
 
-            Canvas {
-                id: moonCanvas
+            // 月面改由 GLSL 直接绘制（moon.frag.qsb）：
+            // Canvas 在 125%/150% 缩放下按逻辑像素栅格化，月面边缘会被放大糊掉；
+            // 着色器在设备像素上绘制，边缘和明暗交界线始终清晰。
+            ShaderEffect {
+                id: moonShader
+                objectName: "moonDisc"
                 anchors.fill: parent
-                antialiasing: true
-                renderTarget: Canvas.Image
-                onPaint: {
-                    var ctx = getContext("2d")
-                    card.paintMoon(ctx, width, height)
+                fragmentShader: "moon.frag.qsb"
+                property variant tex: Image {
+                    source: "file:///" + res.replace(/\\/g, "/") + "/ui/moon_full.png"
+                    sourceSize: Qt.size(1024, 1024)
+                    mipmap: true
+                    smooth: true
+                    visible: false
                 }
-                Connections {
-                    target: card
-                    function onInfoChanged() { moonCanvas.requestPaint() }
-                }
-                Component.onCompleted: requestPaint()
+                property vector2d sz: Qt.vector2d(width, height)
+                property real phase: (card.info && card.info.phase !== undefined) ? card.info.phase : 0
+                property real darkMask: 0.88
+                property real glow: card.lt ? 0.10 : 0.26
+                // 月面半径固定 47（直径 94，和原来一样大），框变大只用于给光晕留地方
+                property real discRadius: 47
             }
         }
 
         Column {
-            width: parent.width - 110 - 20
+            width: parent.width - 132 - 20
             anchors.verticalCenter: parent.verticalCenter
             spacing: 6
 
@@ -391,5 +304,24 @@ GlassCard {
                 color: card.lt ? "#731C2B4A" : "#8CFFFFFF"
             }
         }
+    }
+
+    // 点击态提示 + 点击就地放大成 48 小时月亮高度角横卡
+    Text {
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.topMargin: 2
+        text: card.active ? tr("收起 ›") : tr("48 小时 ›")
+        font.pixelSize: 11
+        color: card.active ? (card.lt ? "#007AFF" : "#8FD4FF")
+                           : (card.lt ? "#591C2B4A" : "#59FFFFFF")
+    }
+
+    MouseArea {
+        anchors.fill: parent
+        z: 2
+        acceptedButtons: Qt.LeftButton
+        cursorShape: Qt.PointingHandCursor
+        onClicked: card.clicked()
     }
 }

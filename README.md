@@ -2,8 +2,9 @@
 
 一款本地 Windows 天气桌面软件：同时拉取多个天气数据源，加权汇总后给出“较为准确”的温度与天气信息，以苹果式“液态玻璃”圆角界面呈现。
 
-- **程序**：`dist\天气\天气.exe`（文件夹版，双击即用，无需安装）
+- **程序**：`dist\天气\天气.exe`（文件夹版，双击即用，无需安装）；安装包 `天气_安装程序.exe`（Inno Setup，自动覆盖旧版并保留配置）
 - **开发**：Python 3.14.8（venv：`F:\weather\.venv`）+ PySide6 6.12 + QML
+- **当前版本**：v13 · 2026-12-19
 
 ---
 
@@ -17,7 +18,7 @@
 | 逐小时详情 | 每 48 小时：天气状况、体感温度、紫外线指数、风力/阵风/风向、日出日落、降水量（mm）、能见度、湿度、气压 |
 | 数据来源 | 界面底部常驻数据源名称与官方链接（点击直达），并标注“已启用/未启用” |
 
-界面支持：搜索任意城市（中文/英文/经纬度）、**窗口自由缩放与最大化**（拖拽四边/四角，或双击标题栏、点击右上角最大化按钮；最小宽度 1160px）、**深浅色双主题切换**（右上角太阳/月亮按钮，一键切换并自动记忆，重启后保持）、**天气实景动态背景**（深色主题下背景随当前天气实时切换：晴/多云/阴/雨/雪/雾/雷/夜空 8 种写实天空，平滑淡入）、悬停顶部按钮显示功能说明气泡、无卡顿滚动与自然过渡动画、右下角窗口控制（最小化/最大化/关闭）。
+界面支持：搜索任意城市（中文/英文/经纬度/区县）、**搜索栏内右端地区选择器**（中国 → 省/自治区 → 市 → 区县，如「北京市 → 朝阳区」）、**简体中文 / 繁體中文 / English 三语切换**（设置 → 通用，全部文案随语言即时切换）、**窗口自由缩放与最大化**（拖拽四边/四角，或双击标题栏、点击右上角最大化按钮；最小宽度 1160px）、**深浅色双主题切换**（右上角太阳/月亮按钮，一键切换并自动记忆，重启后保持）、月相卡（真实月相 + 柔和外晕）、悬停顶部按钮显示功能说明气泡、无卡顿滚动与自然过渡动画、右下角窗口控制（最小化/最大化/关闭）。
 
 ---
 
@@ -97,13 +98,19 @@ F:\weather
 │   ├── app.py                Qt 桥（请求/信号/链接 + 缓存先行 + 10 分钟自动刷新）
 │   ├── fetch.py              取数编排（8 路线程池并行）
 │   ├── geo.py                地理编码（别名表 + 可信度排序 + 兜底）
+│   ├── places.py             地名三语解析（region → 中文/繁中/英文显示名）
+│   ├── geo_suggest.py        搜索候选（输入即时出词 + 区县级匹配）
+│   ├── feedback.py           反馈入口（邮件）
+│   ├── i18n.py / i18n\strings.json   三语文案（简体 / 繁體 / English，每语言 417 条）
 │   ├── aggregate.py          多源加权聚合
 │   ├── aqi_cn.py             中国 AQI（HJ 633-2012）计算
 │   ├── config.py / cache.py / wmo.py
-│   ├── sources\              open_meteo.py / wttrin.py / qweather.py / chinacom.py / base.py
+│   ├── sources\              open_meteo.py / wttrin.py / qweather.py / chinacom.py / alarm_nmc.py / base.py
 │   └── ui\                   main.qml + GlassCard/WeatherIcon/MetricTile/HourlyTile/DailyRow/TipBubble/
-│                              SkyPreview（动态实景天空）/ RainDrops（雨滴动画）.qml
+│                              RegionPicker（省市区三级选择）/ FrostedPanel / GlassMenu / MoonPhaseCard /
+│                              SkyPreview / RainDrops 等 .qml 与 .frag/.qsb 着色器
 ├── assets\
+│   ├── data\regions.json     31 省 / 342 市 / 3,056 区县 + 三语地名映射
 │   ├── icons\svg\            39 个矢量图标源（可分层二次编辑）
 │   ├── icons\png\            38 个 256px 渲染图标
 │   ├── appicon\              app_icon.ico（16~256 多尺寸）/ app_icon_1024.png

@@ -1,5 +1,5 @@
-; 天气 安装程序脚本（Inno Setup 6/7）
-; 编译：ISCC.exe installer\天气_install.iss（先执行 PyInstaller 生成 dist\天气）
+; 天气 安装程序脚本（Inno Setup 6）
+; 编译：ISCC.exe 天气_install.iss
 ; 说明：升级时保留用户 config.json 与 .cache，安装前自动关闭正在运行的旧版本
 
 [Setup]
@@ -11,7 +11,7 @@ AppPublisher=天气
 DefaultDirName={autopf}\天气
 DefaultGroupName=天气
 DisableProgramGroupPage=yes
-OutputDir=dist_installer
+OutputDir=G:\天气
 OutputBaseFilename=天气_安装程序
 Compression=lzma2/max
 SolidCompression=yes
@@ -19,7 +19,7 @@ LZMAUseSeparateProcess=yes
 WizardStyle=modern
 ArchitecturesInstallIn64BitMode=x64compatible
 ArchitecturesAllowed=x64compatible
-SetupIconFile=assets\appicon\app_icon.ico
+SetupIconFile=F:\weather\assets\appicon\app_icon.ico
 UninstallDisplayIcon={app}\天气.exe
 UninstallDisplayName=天气
 CloseApplications=yes
@@ -36,7 +36,7 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: 
 
 [Files]
 ; 排除用户数据：升级覆盖安装时不覆盖 config.json、不删本地缓存
-Source: "dist\天气\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "config.json,.cache\*"
+Source: "F:\weather\dist\天气\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "config.json,.cache\*"
 
 [Icons]
 Name: "{autoprograms}\天气"; Filename: "{app}\天气.exe"; IconFilename: "{app}\天气.exe"
